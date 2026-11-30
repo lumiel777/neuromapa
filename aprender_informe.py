@@ -6,7 +6,7 @@ from archivos import leer_objeto_json
 from registro import numero
 from textos import cantidad, decimal
 
-from aprender_comun import (APOYO, ARCHIVO, ARISTAS_MAPA, CAMPOS_DIA, DIAS, FUERZA_MAPA, MOSTRAR, MOSTRAR_DETALLE,
+from aprender_comun import (APOYO, ARCHIVO, ARISTAS_MAPA, CAMPOS_DIA, CODE_SUPPORT, DIAS, FUERZA_MAPA, MOSTRAR, MOSTRAR_DETALLE,
                             VERSION, VIDA_MEDIA, clave, dia_de, en_vivo, es_nota, es_temporal, prendido)
 from aprender_pista import cargar
 
@@ -113,7 +113,7 @@ def texto(aprendido, dias, ruta, hoy=None):
         return ["Todavía no aprendió nada: hace falta usar Claude Code con el hook prendido (las corridas de prueba no "
                 "cuentan)."]
     suma = resumen_dias(aprendido.dias, dias, hoy)
-    lineas = [f"Lo aprendido de tu uso (olvida a la mitad cada {VIDA_MEDIA // 86400} días; las corridas de prueba no "
+    lineas = [f"Lo aprendido de tu uso (olvida a la mitad cada {half_life_days(aprendido)} días; las corridas de prueba no "
               "cuentan).",
               f'Últimos {dias} días: {cantidad(suma["pedidos"], "pedido", "pedidos")}, '
               f'{cantidad(suma["toques"], "archivo abierto o editado", "archivos abiertos o editados")}, '
@@ -133,7 +133,8 @@ def texto(aprendido, dias, ruta, hoy=None):
         lineas.append("Se usan juntos (más fuerte primero):")
         lineas += [f"  {decimal(f, 2)}  {aprendido.visible(a)} ↔ {aprendido.visible(b)}" for f, a, b in pares[:MOSTRAR]]
     notas = sorted((c for c in aprendido.veces if es_nota(c)), key=lambda c: -aprendido.veces[c])
-    codigo = [(n, aprendido.vecinos(n, lambda b: not es_nota(b) and not es_temporal(b), respaldo=False)[:3]) for n in notas]
+    codigo = [(n, aprendido.vecinos(n, lambda b: not es_nota(b) and not es_temporal(b), respaldo=False,
+                                    support=CODE_SUPPORT)[:3]) for n in notas]
     codigo = [(n, v) for n, v in codigo if v][:MOSTRAR]
     if codigo:
         lineas.append("Código que se abre con cada nota (lo suma «Para comprobar» aunque la nota no lo nombre):")
@@ -167,12 +168,13 @@ def para_la_pagina(nodos, hoy=None):
         return {"texto": aprendido.visible(c), "id": por_clave.get(c)}
 
     notas = sorted((c for c in aprendido.veces if es_nota(c)), key=lambda c: -aprendido.veces[c])
-    codigo = [(n, aprendido.vecinos(n, lambda b: not es_nota(b) and not es_temporal(b), respaldo=False)[:3]) for n in notas]
+    codigo = [(n, aprendido.vecinos(n, lambda b: not es_nota(b) and not es_temporal(b), respaldo=False,
+                                    support=CODE_SUPPORT)[:3]) for n in notas]
     pistas = sorted(((par[1] / par[0], par[0], c) for c, par in aprendido.pistas.items()
                      if par[0] >= 1 and not aprendido.delicado(c)), key=lambda x: (-x[0], -x[1], x[2]))
     semana = resumen_dias(aprendido.dias, 7, hoy)
     return {"semana": semana, "separado": linea_separada(semana), "charlas": linea_charlas(aprendido),
-            "vidaMedia": VIDA_MEDIA // 86400, "hecho": aprendido.hecho,
+            "vidaMedia": half_life_days(aprendido), "hecho": aprendido.hecho,
             "pares": [dict(fuerza=round(f, 2), a=lugar(a), b=lugar(b)) for f, a, b in pares[:MOSTRAR]],
             "codigo": [dict(nota=lugar(n), codigo=[aprendido.visible(b) for _, b in v]) for n, v in codigo if v][:MOSTRAR],
             "pistas": [dict(nota=lugar(c), veces=round(veces, 1), leida=round(r, 2)) for r, veces, c in pistas[:MOSTRAR]],
@@ -224,18 +226,22 @@ def elegir(aprendido, buscado):
                   + ([f"  y {len(claves) - MOSTRAR_DETALLE} más"] if len(claves) > MOSTRAR_DETALLE else []))
 
 
+def half_life_days(aprendido):
+    return round(getattr(aprendido, "half_life", VIDA_MEDIA) / 86400)
+
+
 def detalle(aprendido, c):
     ruta = aprendido.rutas.get(c, c)
-    lineas = [f"Lo aprendido de {ruta} (olvida a la mitad cada {VIDA_MEDIA // 86400} días):"]
+    lineas = [f"Lo aprendido de {ruta} (olvida a la mitad cada {half_life_days(aprendido)} días):"]
     propios = aprendido.vecinos(c, respaldo=False)
     if propios:
-        lineas.append("Se usa junto con (más fuerte primero):")
+        lineas.append("Se usa junto con (primero lo más fuerte y lo que más se usó):")
         lineas += [f"  {decimal(f, 2)}  {aprendido.corto(b)}" for f, b in propios[:MOSTRAR_DETALLE]]
         if len(propios) > MOSTRAR_DETALLE:
             lineas.append(f"  y {len(propios) - MOSTRAR_DETALLE} más")
     else:
         lineas.append("Del registro todavía no aprendió con qué se usa.")
-    flojas = sum(1 for w in aprendido.lazos.get(c, {}).values() if w < APOYO)
+    flojas = sum(1 for w in aprendido.lazos.get(c, {}).values() if w < getattr(aprendido, "support", APOYO))
     if flojas:
         lineas.append(f"Además tiene {cantidad(flojas, 'unión floja', 'uniones flojas')}: todavía no cuenta"
                       f"{'' if flojas == 1 else 'n'} (hace falta usarlos juntos algunas veces más).")

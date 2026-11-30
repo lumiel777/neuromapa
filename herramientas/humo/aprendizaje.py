@@ -670,6 +670,7 @@ def revisar_aprender(t):
     revisar_renglon_del_codigo(t)
     revisar_pista_precisa(t)
     revisar_version_aprendida(t)
+    check_evolution(t)
     medidor = consultas.Medidor(frozenset({"0badc0de"}))
     for e in (ev(0, real, "aviso", "aviso", fs=[nota, login.replace(".py", ".md")]), ev(60, real, f=nota),
               ev(70, "cccc3333", "aviso", "aviso", fs=[nota], z=1), ev(80, "0badc0de", "usuario", "usuario"),
@@ -749,9 +750,9 @@ def revisar_aprender(t):
     c = aprender.clave
     con_pista = reforzado.lazos[c(nota)][c(clave_cs)]
     sin_pista = reforzado.lazos[c(nota)][c(otro_cs)]
-    probar("lo que la pista sugirió por lo aprendido y Claude abrió suma la mitad con las notas de esa pista (si no, se "
-           "reforzaba solo); lo demás del pedido suma entero",
-           abs(con_pista - 0.5) < 0.01 and abs(sin_pista - (2.0 + aprender.PESO_PISTA)) < 0.02
+    probar("lo que la pista sugirió por lo aprendido y Claude abrió suma menos con las notas de esa pista (PESO_PROPIO; si "
+           "no, se reforzaba solo); lo demás del pedido suma entero",
+           abs(con_pista - aprender.PESO_PROPIO) < 0.01 and abs(sin_pista - (2.0 + aprender.PESO_PISTA)) < 0.02
            and abs(reforzado.lazos[c(clave_cs)][c(otro_cs)] - 1.0) < 0.01, (con_pista, sin_pista))
     de_agente = aprender.Memoria()
     for i, ruta in enumerate((nota, otra_nota, clave_cs)):
@@ -812,18 +813,84 @@ def revisar_charlas(t, nota, login, t0):
            sorted(memoria.viejo_lazos.get(c(nota), {})))
     contexto = aprender.Contexto(aprender.Aprendido(memoria.datos()))
     respaldo = [aprender.nombre(x[1]) for x in contexto.codigo_con([nota])]
-    probar("lo de las charlas se usa de respaldo: si de una nota no hay nada nuevo, sugiere lo de antes",
-           respaldo == ["login.py"], respaldo)
+    probar("lo de las charlas se usa de respaldo: si de una nota no hay nada nuevo, sugiere lo de antes (primero lo más "
+           "fuerte)", respaldo[:1] == ["login.py"], respaldo)
     debil = memoria.datos()
     otro = c(str(t / "proyecto" / "otro.py"))
     debil["lazos"] = {c(nota): {otro: 1.5}, otro: {c(nota): 1.5}}
     debil["veces"] = {c(nota): 100.0, otro: 1.5}
     respaldo = [aprender.nombre(x[1]) for x in aprender.Contexto(aprender.Aprendido(debil)).codigo_con([nota])]
     probar("si lo nuevo de una nota es demasiado flojo para sugerirse, también usa el respaldo (antes lo flojo lo tapaba)",
-           respaldo == ["login.py"], respaldo)
+           respaldo[:1] == ["login.py"] and "otro.py" not in respaldo, respaldo)
+    tied = {"version": aprender.VERSION, "lazos": {"n.md": {"alfa.py": 3.0, "zeta.py": 3.0}},
+            "veces": {"n.md": 3.0, "alfa.py": 3.0, "zeta.py": 3.0},
+            "pistas": {"alfa.py": [10.0, 1.0], "zeta.py": [10.0, 9.0]}}
+    order = [x[1] for x in aprender.Aprendido(tied).vecinos("n.md")]
+    probar("de dos archivos igual de unidos, sugiere primero el que Claude suele abrir cuando se lo sugieren (su "
+           "historial; neuroevolución, fase 2)", order == ["zeta.py", "alfa.py"], order)
+    weak = aprender.Aprendido({"version": aprender.VERSION, "lazos": {"n.md": {"a.py": 1.2, "b.md": 1.2}},
+                               "veces": {"n.md": 3.0, "a.py": 1.2, "b.md": 1.2}})
+    notes_side = [x[1] for x in weak.vecinos("n.md")]
+    code_side = [x[1] for x in weak.vecinos("n.md", support=aprender.CODE_SUPPORT)]
+    probar("un lazo flojo sirve para sugerir notas pero no código: el código usa un apoyo más alto (auditoría del 29/11: "
+           "con el apoyo bajo la puntería del código bajaba de 13 a 9,5 %)", "b.md" in notes_side and code_side == [],
+           (notes_side, code_side))
     otra_vez = aprender.consolidar(vivo, ahora=corte + 7200, segundos=None, casa=casa)[0]
     probar("las charlas se leen una sola vez", otra_vez.charlas["eventos"] == memoria.charlas["eventos"],
            (otra_vez.charlas, memoria.charlas))
+
+
+def check_evolution(t):
+    import evolution
+    folder = t / "evolution"
+    folder.mkdir()
+    probar("la evolución de la noche compara las dos reglas pregunta por pregunta (gana la nueva, gana la vieja)",
+           evolution.paired_z([True, True, False, False], [False, False, False, True])[:2] == (2, 1))
+    (folder / aprender.GENES_FILE).write_text(json.dumps({"version": 1, "genes": {"window": 4, "support": 99}}),
+                                              encoding="utf-8")
+    genes = aprender.learned_genes(folder)
+    probar("las reglas que guardó la evolución se leen, y un valor fuera de rango se ignora (queda el de fábrica)",
+           genes == {"window": 4} and aprender.Memoria(genes=genes).window == 4
+           and aprender.Memoria(genes=genes).support == aprender.APOYO, genes)
+    probar("sin archivo de genes, el cerebro usa las reglas de fábrica", aprender.learned_genes(t / "no-hay") == {})
+    since = time.time() - 8 * 86400
+
+    def day(offset):
+        return time.strftime("%Y-%m-%d", time.localtime(since + offset * 86400))
+
+    dias = {day(-3): {"medidas_con": 200, "sirvio_con": 100, "medidas_sa": 50, "sirvio_sa": 10},
+            day(2): {"medidas_con": 200, "sirvio_con": 40, "medidas_sa": 50, "sirvio_sa": 10}}
+    (folder / aprender.ARCHIVO).write_text(json.dumps({"version": aprender.VERSION, "dias": dias}), encoding="utf-8")
+    old = evolution.factory()
+    newer = dict(old, window=5)
+    state = {"version": 1, "genes": newer, "previous": old, "since": since}
+    verdict = evolution.check_rollback(folder, state, since + 8 * 86400)
+    probar("si una semana después lo aprendido sirve menos que el grupo de control (las pistas sin lo aprendido, la misma "
+           "semana), vuelve sola a las reglas de antes y anota las rechazadas",
+           verdict == "vuelta atrás" and state["genes"] == old and evolution.similar(state["rejected"][-1], newer),
+           (verdict, state.get("genes")))
+    (folder / aprender.ARCHIVO).write_text(json.dumps({"version": aprender.VERSION, "dias": {}}), encoding="utf-8")
+    waiting = {"version": 1, "genes": newer, "previous": old, "since": since}
+    probar("sin datos suficientes para revisar, espera en vez de dar la revisión por hecha",
+           evolution.check_rollback(folder, waiting, since + 8 * 86400) is None and not waiting.get("checked"), waiting)
+
+    def fake(rate, hits, code_used, shown):
+        live = dict.fromkeys(("moments", "notes_shown", "notes_used", "code_shown", "code_used", "note1_shown",
+                              "note1_used", "code1_shown", "code1_used"), 100)
+        live.update(code1_used=code_used, notes_shown=shown)
+        outcomes = [(f"s{i % 60}", i < hits) for i in range(400)]
+        return {"hit_rate": rate, "trials": 400, "outcomes": outcomes, "live": live}
+
+    passed, checks, _ = evolution.gate(fake(0.3, 120, 5, 100), fake(0.2, 80, 20, 100))
+    probar("el freno de la noche no adopta reglas que suben la métrica pero empeoran la puntería del código en vivo "
+           "(auditoría del 29/11)", not passed and not checks["punteria_codigo"] and checks["mejora"], checks)
+    passed, checks, _ = evolution.gate(fake(0.3, 120, 20, 100), fake(0.2, 80, 20, 100))
+    probar("el freno de la noche adopta una mejora clara, repartida en muchas charlas y sin costo en vivo",
+           passed, checks)
+    empty = t / "evolution-empty"
+    empty.mkdir()
+    result = evolution.night(empty, seed=1)
+    probar("sin registros, la evolución de la noche no adopta nada", result["adopted"] is False, result)
 
 
 def revisar_version_aprendida(t):

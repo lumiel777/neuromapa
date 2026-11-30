@@ -559,7 +559,56 @@ def main_dormir():
         datos = sonar(cerebro, str(nucleo.DATOS), opciones, datos, comienzo) or leer(nucleo.DATOS)
     for linea in texto_lista(datos, configuracion.comando(), nucleo.CONFIG["usuario"]):
         print(linea)
+    evolve_at_night(nucleo.DATOS)
     return 0
+
+
+def lower_priority():
+    try:
+        if os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+        else:
+            os.nice(10)
+    except Exception:
+        pass
+
+
+def evolve_at_night(data_folder):
+    from pathlib import Path
+    folder = Path(data_folder) / "en-vivo"
+    try:
+        import aprender_comun
+        import evolution
+        if not aprender_comun.prendido():
+            return None
+    except Exception:
+        return None
+    lock = tomar_candado(str(folder / "evolution.lock"), ESPERA_CANDADO)
+    if lock is None:
+        return None
+    marker = ruta(data_folder, MARCA)
+    try:
+        lower_priority()
+        with open(marker, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"{int(time.time())}\n")
+        result = evolution.night(folder)
+    except Exception as error:
+        evolution.record_error(folder, error)
+        print(f"Evolución del aprendizaje: falló ({type(error).__name__}); quedó anotado en en-vivo\\genes.json.")
+        return None
+    finally:
+        soltar_candado(lock)
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+    if result.get("rollback"):
+        print(f"Evolución del aprendizaje: revisión de la semana: {result['rollback']}.")
+    if result.get("adopted"):
+        print(f"Evolución del aprendizaje: reglas nuevas adoptadas ({result['test_old']:.1%} → {result['test_new']:.1%} "
+              f"en los últimos días, {result['trials']} preguntas).")
+    return result
 
 
 def main_propuestas():

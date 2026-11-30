@@ -2,10 +2,11 @@ import zlib
 
 from registro import numero, sin_lecturas
 
-from aprender_comun import (CAMPOS_DIA, DECIMALES, DESPUES_DE_PISTA, DIAS, HUECO, MINIMO, MISMO_PEDIDO, OLVIDOS, PARES,
+from aprender_comun import (APOYO, CAMPOS_DIA, DECIMALES, DESPUES_DE_PISTA, DIAS, HUECO, MINIMO, MISMO_PEDIDO, OLVIDOS, PARES,
                             PESO_PISTA, PESO_PROPIO, PISTAS_ABIERTAS, RE_WORKTREE, SEGUIR, TOQUES, VECINOS_GUARDADOS,
                             VENTANA, VERSION, VIDA_CHARLA, VIDA_MEDIA, VISTOS, VISTOS_CHARLA, clave, dia_de, es_de_codigo,
-                            es_nota, es_numero, nombre, numeros, proyecto_de, raices, rutas_de, tabla, textos, util)
+                            es_nota, es_numero, learned_genes, nombre, numeros, proyecto_de, raices, rutas_de, tabla, textos,
+                            util)
 
 
 def abierto_valido(v):
@@ -77,7 +78,14 @@ def redondear(lazos, veces):
 
 
 class Memoria:
-    def __init__(self, datos=None):
+    def __init__(self, datos=None, genes=None):
+        genes = learned_genes() if genes is None else genes if isinstance(genes, dict) else {}
+        self.support = float(genes.get("support", APOYO))
+        self.half_life = float(genes.get("half_life", VIDA_MEDIA))
+        self.window = int(genes.get("window", VENTANA))
+        self.gap = float(genes.get("gap", HUECO))
+        self.own_weight = float(genes.get("own_weight", PESO_PROPIO))
+        self.hint_weight = float(genes.get("hint_weight", PESO_PISTA))
         crudo = datos if isinstance(datos, dict) else {}
         datos = crudo if crudo.get("version") == VERSION else {}
         self.olvidos = olvidos_validos(crudo.get("olvidos"))
@@ -109,7 +117,7 @@ class Memoria:
 
     def envejecer(self, ahora):
         if self.hecho and ahora > self.hecho:
-            f = 0.5 ** ((ahora - self.hecho) / VIDA_MEDIA)
+            f = 0.5 ** ((ahora - self.hecho) / self.half_life)
             for lazos, veces in ((self.lazos, self.veces), (self.viejo_lazos, self.viejo_veces)):
                 for vecinos in lazos.values():
                     for b in vecinos:
@@ -125,7 +133,7 @@ class Memoria:
         self.ahora = ahora
 
     def peso(self, t):
-        return 0.5 ** (max(0.0, self.ahora - t) / VIDA_MEDIA)
+        return 0.5 ** (max(0.0, self.ahora - t) / self.half_life)
 
     def dia(self, t):
         return self.dias.setdefault(dia_de(t), dict.fromkeys(CAMPOS_DIA, 0))
@@ -218,7 +226,7 @@ class Memoria:
         p = self.peso(t)
         k = f"{s}|{a}"
         abierto = self.abiertos.get(k)
-        if abierto is None or t - numero(abierto.get("t")) > HUECO:
+        if abierto is None or t - numero(abierto.get("t")) > self.gap:
             abierto = self.abiertos[k] = {"t": t, "inicio": t, "ventana": [], "vistos": []}
             self.pares[k] = set()
         pares = self.pares.setdefault(k, set())
@@ -235,8 +243,8 @@ class Memoria:
                     continue
                 if len(pares) < PARES:
                     pares.add(huella)
-                self.sumar(c, otra, p * (PESO_PROPIO if self.sugerido(s, t, c, otra) else 1.0), t)
-        abierto["ventana"] = (ventana + [c])[-VENTANA:]
+                self.sumar(c, otra, p * (self.own_weight if self.sugerido(s, t, c, otra) else 1.0), t)
+        abierto["ventana"] = (ventana + [c])[-self.window:]
         vistos = abierto.get("vistos") if isinstance(abierto.get("vistos"), list) else []
         if c not in vistos:
             if not nota_de_agente:
@@ -337,9 +345,9 @@ class Memoria:
                 par[1] += p if n in pendiente["vistos"] else 0.0
             if pendiente["notas"] and pendiente["despues"] and not self.olvidado(t, pendiente["notas"][0]):
                 primera = pendiente["notas"][0]
-                self.veces[primera] = self.veces.get(primera, 0.0) + PESO_PISTA * p
+                self.veces[primera] = self.veces.get(primera, 0.0) + self.hint_weight * p
                 for c in pendiente["despues"]:
-                    self.sumar(primera, c, PESO_PISTA * p, t)
+                    self.sumar(primera, c, self.hint_weight * p, t)
             notas_ap = set(pendiente.get("notas_ap", ()))
             codigo_ap = set(pendiente.get("codigo_ap", ()))
             dia = self.dia(numero(pendiente.get("t")))
@@ -377,7 +385,7 @@ class Memoria:
             if not abiertas:
                 del self.pendientes[s]
         for k, abierto in list(self.abiertos.items()):
-            if hasta - numero(abierto.get("t")) > HUECO:
+            if hasta - numero(abierto.get("t")) > self.gap:
                 del self.abiertos[k]
                 self.pares.pop(k, None)
         self.vio = {s: v for s, v in self.vio.items() if hasta - v[0] <= VIDA_CHARLA}

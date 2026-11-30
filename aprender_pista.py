@@ -5,24 +5,26 @@ import registro
 from archivos import es_sensible, leer_objeto_json
 from registro import numero
 
-from aprender_comun import (APOYO, ARCHIVO, A_MANO, COLA, FUERZA_CODIGO, FUERZA_MINIMA, MEDIA_RECIENTE, MINIMO_PROYECTO,
+from aprender_comun import (APOYO, ARCHIVO, A_MANO, CODE_SUPPORT, COLA, FUERZA_CODIGO, FUERZA_MINIMA, HISTORY_WEIGHT, MEDIA_RECIENTE,
+                            MINIMO_PROYECTO,
                             MOSTRADAS_MINIMAS, PARTES_CORTO, PARTE_PROYECTO, PESO_GENERAL, PESO_RECIENTE, PREMIO_PISTA,
                             RECIENTE, TOQUES, VECINOS, VERSION, clave, en_vivo, es_de_codigo, es_nota, es_temporal, nombre, prendido,
-                            proyecto_de, pruebas, raices, raiz_de, rutas_de, util)
+                            learned_genes, proyecto_de, pruebas, raices, raiz_de, rutas_de, util)
 from aprender_memoria import Memoria
 
 
 class Lazos:
-    def __init__(self, lazos, veces):
+    def __init__(self, lazos, veces, support=APOYO):
         self.lazos = lazos
         self.veces = veces
+        self.support = support
 
     def fuerza(self, a, b):
         w = self.lazos.get(a, {}).get(b, 0.0)
         if not w:
             return 0.0
         juntas = min(1.0, w / math.sqrt(max(self.veces.get(a, 0.0), w) * max(self.veces.get(b, 0.0), w)))
-        return juntas * w / (w + APOYO)
+        return juntas * w / (w + self.support)
 
     def usados(self, a):
         vecinos = self.lazos.get(a, {})
@@ -30,12 +32,14 @@ class Lazos:
             return vecinos
         return dict(sorted(vecinos.items(), key=lambda x: (-x[1], x[0]))[:VECINOS])
 
-    def vecinos(self, a, filtro=None, apoyo=APOYO):
+    def vecinos(self, a, filtro=None, apoyo=None):
+        apoyo = self.support if apoyo is None else apoyo
         salida = [(self.fuerza(a, b), b) for b, w in self.usados(a).items()
                   if w >= apoyo and (filtro is None or filtro(b))]
         return sorted((x for x in salida if x[0] > 0), key=lambda x: (-x[0], x[1]))
 
-    def pares(self, apoyo=APOYO):
+    def pares(self, apoyo=None):
+        apoyo = self.support if apoyo is None else apoyo
         vistos = set()
         salida = []
         for a in self.lazos:
@@ -49,8 +53,9 @@ class Lazos:
 class Aprendido(Lazos):
     def __init__(self, datos=None, memoria=None):
         memoria = memoria if memoria is not None else Memoria(datos)
-        super().__init__(memoria.lazos, memoria.veces)
-        self.viejo = Lazos(memoria.viejo_lazos, memoria.viejo_veces)
+        super().__init__(memoria.lazos, memoria.veces, memoria.support)
+        self.viejo = Lazos(memoria.viejo_lazos, memoria.viejo_veces, memoria.support)
+        self.half_life = memoria.half_life
         self.charlas = memoria.charlas
         self.pistas = memoria.pistas
         self.codigo = memoria.codigo
@@ -65,7 +70,7 @@ class Aprendido(Lazos):
             self._delicados[c] = es_sensible(self.rutas.get(c, c))
         return self._delicados[c]
 
-    def pares(self, apoyo=APOYO):
+    def pares(self, apoyo=None):
         return [x for x in super().pares(apoyo) if not self.delicado(x[1]) and not self.delicado(x[2])
                 and not es_temporal(x[1]) and not es_temporal(x[2])]
 
@@ -84,17 +89,33 @@ class Aprendido(Lazos):
         total = sum(cuenta.values())
         return cuenta.get(donde, 0.0) / total if total >= MINIMO_PROYECTO else 1.0
 
-    def vecinos(self, a, filtro=None, apoyo=APOYO, respaldo=True, minimo=0.0):
+    def vecinos(self, a, filtro=None, apoyo=None, respaldo=True, minimo=0.0, support=None):
         if self.delicado(a):
             return []
 
         def limpio(b):
             return not self.delicado(b) and (filtro is None or filtro(b))
 
-        propios = [x for x in super().vecinos(a, limpio, apoyo) if x[0] >= minimo]
+        mine = Lazos(self.lazos, self.veces, support) if support else super()
+        old = Lazos(self.viejo.lazos, self.viejo.veces, support) if support else self.viejo
+        apoyo = support if support and apoyo is None else apoyo
+        propios = [x for x in mine.vecinos(a, limpio, apoyo) if x[0] >= minimo]
         if propios or not respaldo:
-            return propios
-        return [x for x in self.viejo.vecinos(a, limpio, apoyo) if x[0] >= minimo]
+            return self.by_history(propios)
+        return self.by_history([x for x in old.vecinos(a, limpio, apoyo) if x[0] >= minimo])
+
+    def track_record(self, b):
+        record = self.pistas.get(b) or self.codigo.get(b) or self.codigo.get(nombre(b))
+        if not record:
+            return 1.0
+        shown = max(0.0, record[0])
+        used = min(shown, max(0.0, record[1]))
+        return (((used + 1.0) / (shown + 2.0)) / 0.5) ** HISTORY_WEIGHT
+
+    def by_history(self, scored):
+        if not HISTORY_WEIGHT:
+            return scored
+        return sorted(scored, key=lambda x: (-x[0] * self.track_record(x[1]), x[1]))
 
     def visible(self, c):
         ruta = self.rutas.get(c, c)
@@ -274,7 +295,7 @@ class Contexto:
         if not self.aprendido:
             return {}
         salida = {}
-        for f, b in self.aprendido.vecinos(clave(ruta), es_de_codigo):
+        for f, b in self.aprendido.vecinos(clave(ruta), es_de_codigo, support=CODE_SUPPORT):
             salida[nombre(b)] = max(f, salida.get(nombre(b), 0.0))
         return salida
 
@@ -283,7 +304,7 @@ class Contexto:
             return []
         suma = {}
         for ruta in rutas:
-            for f, b in self.aprendido.vecinos(clave(ruta), self.de_aca, minimo=FUERZA_CODIGO):
+            for f, b in self.aprendido.vecinos(clave(ruta), self.de_aca, minimo=FUERZA_CODIGO, support=CODE_SUPPORT):
                 previo = suma.get(b, (0.0, ruta))
                 suma[b] = (previo[0] + f, previo[1] if previo[0] >= f else ruta)
         return sorted(((f, b, self.aprendido.rutas.get(b, b), semilla) for b, (f, semilla) in suma.items()),
@@ -323,7 +344,8 @@ def cargar(carpeta=None):
         return guardado[1]
     datos = leer_objeto_json(ruta)
     try:
-        aprendido = Aprendido(datos) if datos.get("version") == VERSION else None
+        aprendido = (Aprendido(memoria=Memoria(datos, genes=learned_genes(carpeta)))
+                     if datos.get("version") == VERSION else None)
     except (TypeError, ValueError, AttributeError):
         aprendido = None
     _cache[str(ruta)] = (firma, aprendido)

@@ -20,14 +20,14 @@ VERSION = 3
 VIDA_MEDIA = 14 * 86400
 VENTANA_COMPLETA = 4 * VIDA_MEDIA
 CADA = 10 * 60
-VENTANA = 8
-HUECO = 30 * 60
+VENTANA = 3
+HUECO = 22 * 60
 MISMO_PEDIDO = 30
 SEGUIR = 30 * 60
 DESPUES_DE_PISTA = 10
 PISTAS_ABIERTAS = 3
-PESO_PISTA = 0.5
-PESO_PROPIO = 0.5
+PESO_PISTA = 0.59
+PESO_PROPIO = 0.82
 MINIMO = 0.1
 VECINOS = 30
 VECINOS_GUARDADOS = 90
@@ -44,7 +44,9 @@ MINIMO_CHARLAS = 0.3
 PREFIJO_CHARLA = "charla:"
 HERRAMIENTAS_CHARLA = {"Read": "leer", "NotebookRead": "leer", "Edit": "editar", "MultiEdit": "editar",
                        "NotebookEdit": "editar", "Write": "crear"}
-APOYO = 1.5
+APOYO = 0.93
+CODE_SUPPORT = 1.5
+HISTORY_WEIGHT = 0.5
 MOSTRAR = 8
 FUERZA_MINIMA = 0.1
 FUERZA_CODIGO = 0.15
@@ -163,6 +165,43 @@ def es_numero(valor):
 
 def tabla(valor):
     return valor if isinstance(valor, dict) else {}
+
+
+GENES_FILE = "genes.json"
+GENE_RANGES = {
+    "half_life": (86400, 60 * 86400, "log"),
+    "window": (2, 16, "int"),
+    "gap": (5 * 60, 120 * 60, "log"),
+    "own_weight": (0.0, 1.0, "lin"),
+    "hint_weight": (0.0, 1.5, "lin"),
+    "support": (0.1, 5.0, "log"),
+}
+_genes_cache = {}
+
+
+def valid_genes(raw):
+    found = {}
+    for name, (low, high, kind) in GENE_RANGES.items():
+        value = tabla(raw).get(name)
+        if es_numero(value) and low <= value <= high:
+            found[name] = int(round(value)) if kind == "int" else float(value)
+    return found
+
+
+def learned_genes(folder=None):
+    try:
+        path = (folder if folder is not None else en_vivo()) / GENES_FILE
+        stamp = path.stat().st_mtime_ns
+    except Exception:
+        return {}
+    key = str(path)
+    if key not in _genes_cache or _genes_cache[key][0] != stamp:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        _genes_cache[key] = (stamp, valid_genes(tabla(raw).get("genes")))
+    return dict(_genes_cache[key][1])
 
 
 def textos(valor):

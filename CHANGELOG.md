@@ -3,6 +3,21 @@
 Las versiones siguen el número de `.claude-plugin/plugin.json` (`claude plugin list` lo muestra, y Claude lo ve con `neuromapa --version`). Cada versión que
 sale sube ese número; si no, la actualización puede no traer nada (ver [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## 0.1.13
+
+- El aprendizaje puede evolucionar sus propias reglas. El repaso de cada noche repasa la historia real: antes de
+  aprender cada archivo que Claude abrió, mira si lo tenía entre sus sugerencias. Así compara variantes de las reglas
+  (cuánto dura un lazo, qué tan juntos tienen que ir dos archivos, cuánta fuerza pide una sugerencia). Por ahora solo
+  mide y anota: no cambia ninguna regla sola. Cuando se prenda, una variante tendrá que ganar en días que no vio, en
+  suficientes charlas y sin empeorar nada. A la semana se compara contra un grupo de control y, si salió peor, se
+  vuelve sola a las reglas de antes. Corre con prioridad baja, con un candado y solo si Neuromapa está prendido.
+- Reglas nuevas del aprendizaje, medidas sobre la historia real: más notas útiles y menos texto en la pista. Las
+  sugerencias de código piden más fuerza que las de notas, para no llenar la pista de archivos que no se usan.
+- Las sugerencias aprendidas se ordenan también por el historial de cada nota: primero las que más se usaron cuando
+  se sugirieron.
+- Los hooks leen su entrada por pedazos. Antes pedían 64 MB de memoria de una vez y, en una PC con poca memoria libre,
+  podían fallar con `MemoryError`.
+
 ## 0.1.12
 
 - Bash ya no se rompe en charlas largas. Al arrancar y en cada compactación, Neuromapa agregaba la misma línea al

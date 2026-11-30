@@ -58,11 +58,19 @@ def ya_cargadas(cwd, casa):
 
 def entrada():
     try:
-        crudo = sys.stdin.buffer.read(TOPE_ENTRADA + 1)
-        if len(crudo) > TOPE_ENTRADA:
-            return {}
+        chunks = []
+        total = 0
+        while True:
+            chunk = sys.stdin.buffer.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > TOPE_ENTRADA:
+                return {}
+            chunks.append(chunk)
+        crudo = b"".join(chunks)
         datos = json.loads(crudo.decode("utf-8", "replace") or "{}")
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError, MemoryError):
         return {}
     return datos if isinstance(datos, dict) else {}
 

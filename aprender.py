@@ -22,8 +22,8 @@ def consolidar(carpeta=None, ahora=None, tanda=TANDA, segundos=SEGUNDOS, casa=No
     apartar_roto(carpeta / ARCHIVO, ahora)
     crudo = leer_objeto_json(carpeta / ARCHIVO)
     if mas_nueva(crudo):
-        return Memoria(), 0, True
-    memoria = Memoria(crudo)
+        return Memoria(genes=learned_genes(carpeta)), 0, True
+    memoria = Memoria(crudo, genes=learned_genes(carpeta))
     cargada = bool(memoria.hecho)
     memoria.envejecer(ahora)
     abiertas = memoria.abiertas()
@@ -146,7 +146,7 @@ def olvidar(carpeta, claves, ahora=None):
     crudo = leer_objeto_json(carpeta / ARCHIVO)
     if mas_nueva(crudo):
         return 0
-    memoria = Memoria(crudo)
+    memoria = Memoria(crudo, genes=learned_genes(carpeta))
     ahora = time.time() if ahora is None else ahora
     quitados = memoria.olvidar_archivo(claves[0], ahora) if len(claves) == 1 else memoria.olvidar_par(*claves, ahora)
     permisos.crear(carpeta)
