@@ -82,6 +82,7 @@ def main():
                 paso("las notas gemelas por mayúsculas", revisar_gemelas, t)
                 paso("los enlaces con la ruta completa", revisar_enlace_con_ruta_completa, t)
                 paso("las fechas relativas", revisar_tiempo_relativo, t)
+                paso("«sin probar» en una tabla", revisar_sin_probar_en_tablas, t)
                 paso("las funciones como entidades", revisar_simbolos, t)
                 paso("los detalles de lectura", revisar_detalles_de_lectura, t)
                 paso("un enlace a una nota fuera del mapa", revisar_enlace_afuera, t)

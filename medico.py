@@ -108,6 +108,7 @@ LINEAS_DE_ITEM_RESUELTO = 15
 VENTANA_RESUELTO = 4
 RE_ORACION = re.compile(r"(?:[^.;!?]|[.;!?](?!\s))+[.;!?]*")
 RE_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
+RE_CELDA = re.compile(r"(?:\[\[.*?\]\]|\\.|[^|\\])+")
 
 CODIGO = [p for p in nucleo.CONFIG["proyectos"] if p["codigo"]]
 REMITE = {p["alias"]: p["remite_a"] for p in CODIGO if p.get("remite_a")}
@@ -1150,6 +1151,14 @@ def regla_tiempo_relativo(cerebro, ahora=None):
     return salida
 
 
+def partir_en_oraciones(texto, inicio, filtro):
+    if filtro and filtro not in texto:
+        return
+    for m in RE_ORACION.finditer(texto):
+        if m.group(0).strip():
+            yield inicio + m.start(), m.group(0)
+
+
 def oraciones(cuerpo, filtro=""):
     lineas = cuerpo.split("\n")
     parrafo = []
@@ -1159,15 +1168,15 @@ def oraciones(cuerpo, filtro=""):
     for linea in lineas + [""]:
         s = linea.strip()
         en_codigo = bool(cercos.paso(linea))
-        corta = en_codigo or not s or RE_ITEM.match(linea) or s.startswith("#")
+        fila = not en_codigo and s.startswith("|")
+        corta = en_codigo or not s or RE_ITEM.match(linea) or s.startswith("#") or fila
         if corta and parrafo:
-            texto = "\n".join(parrafo)
-            if not filtro or filtro in texto:
-                for m in RE_ORACION.finditer(texto):
-                    if m.group(0).strip():
-                        yield inicio + m.start(), m.group(0)
+            yield from partir_en_oraciones("\n".join(parrafo), inicio, filtro)
             parrafo = []
-        if not en_codigo and s and not s.startswith("#"):
+        if fila:
+            for celda in RE_CELDA.finditer(linea):
+                yield from partir_en_oraciones(celda.group(0), posicion + celda.start(), filtro)
+        elif not en_codigo and s and not s.startswith("#"):
             if not parrafo:
                 inicio = posicion
             parrafo.append(linea)

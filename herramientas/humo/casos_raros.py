@@ -119,6 +119,31 @@ def revisar_tiempo_relativo(t):
            and "«mañana»" in avisos[0]["texto"].lower(), avisos)
 
 
+def revisar_sin_probar_en_tablas(t):
+    seccion("«Sin probar» y el enlace en una tabla")
+    notas = {
+        "filtro-nuevo": "El filtro quedó probado con agua de verdad.\n",
+        "valvula-nueva": "La válvula quedó probada con agua de verdad.\n",
+        "tabla-de-riego": "| Pieza | Detalle | Límite |\n| --- | --- | --- |\n"
+                          "| Filtro | Cambiado. Ver [[filtro-nuevo]] | No se probó con dos zonas a la vez. |\n"
+                          "| Válvula | El cambio de [[valvula-nueva\\|la válvula]] está sin probar en invierno. | — |\n",
+    }
+    rutas = {n: t / "memoria" / f"{n}.md" for n in notas}
+    for nombre, cuerpo in notas.items():
+        rutas[nombre].write_text(frontmatter(nombre, f"Nota inventada para la prueba: {nombre}", "project") + cuerpo,
+                                 encoding="utf-8")
+    try:
+        cerebro = armar_cerebro(t)
+        avisos = [h for h in medico.regla_probado(cerebro)
+                  if cerebro.por_id[h["nota"]]["ruta"] == str(rutas["tabla-de-riego"])]
+    finally:
+        for ruta in rutas.values():
+            ruta.unlink()
+    probar("en una tabla, el enlace de una celda y el «no se probó» de otra no se juntan; en la misma celda sí avisa, y cita "
+           "el renglón de su fila",
+           [h["linea"] for h in avisos] == [12] and "valvula-nueva.md" in avisos[0]["texto"], avisos)
+
+
 def revisar_simbolos(t):
     seccion("Funciones y clases como entidades (--entidad Clase.Metodo)")
     import simbolos
