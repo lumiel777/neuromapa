@@ -48,6 +48,9 @@ def probar(nombre, condicion, detalle=""):
     resultados.append(bool(condicion))
     cola = "" if condicion or detalle == "" else f" → {str(detalle)[:300]}"
     print(f'  [{"ok" if condicion else "NO"}] {nombre}{cola}')
+    if not condicion and os.environ.get("GITHUB_ACTIONS") == "true":
+        message = f"{nombre}{cola}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=Prueba de humo::{message}")
 
 
 def saltear(texto):

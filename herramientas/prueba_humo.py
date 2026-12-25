@@ -32,9 +32,9 @@ base.PARTES.extend([ajustes, aprendizaje, busqueda, casos_raros, citas_de_ruta, 
 def paso(nombre, funcion, *argumentos):
     try:
         return funcion(*argumentos)
-    except Exception:
+    except Exception as error:
         print(traceback.format_exc().rstrip())
-        probar(f"{nombre} corrió entero", False)
+        probar(f"{nombre} corrió entero", False, f"{type(error).__name__}: {error}")
         return None
 
 
