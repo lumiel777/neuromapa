@@ -1,0 +1,29 @@
+{
+ "hechos": [
+  {
+   "nota": "instructions:nursery/CLAUDE.md",
+   "que": "API modules (one .cs per module)",
+   "patron": "The API has \\*\\*(\\d+) modules",
+   "como_contar": {
+    "tipo": "archivos",
+    "carpeta": "proyectos/nursery/src/Nursery.Api/Modules",
+    "extensiones": [
+     ".cs"
+    ]
+   }
+  },
+  {
+   "nota": "memory-trailbot:telegram-commands.md",
+   "que": "handlers in bot/handlers",
+   "patron": "answers \\*\\*(\\d+) commands",
+   "como_contar": {
+    "tipo": "archivos",
+    "carpeta": "proyectos/trailbot/bot/handlers",
+    "extensiones": [
+     ".py"
+    ],
+    "excluir": "^__init__"
+   }
+  }
+ ]
+}

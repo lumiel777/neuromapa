@@ -3,6 +3,48 @@
 Las versiones siguen el número de `.claude-plugin/plugin.json` (`claude plugin list` lo muestra, y Claude lo ve con `neuromapa --version`). Cada versión que
 sale sube ese número; si no, la actualización puede no traer nada (ver [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## 0.1.14
+
+Sale de una auditoría completa del programa: primero los fallos, después las mejoras de velocidad y de memoria.
+
+- El índice de búsqueda ya no se carga entero en cada proceso. Era un JSON de casi 100 MB que cada hook, el servidor y
+  el conector leían completo (cerca de 1 GB de memoria cada uno). Ahora es un almacén SQLite que se lee a pedido:
+  una búsqueda desde la consola pasó de unos 4 s y cerca de 1 GB a 1 s y unos 100 MB, medido sobre unas 380 notas y
+  el código de varios proyectos. El índice del formato viejo se borra solo la primera vez que se arma el nuevo. Si el
+  almacén se daña, la consulta responde vacío y se rearma de fondo.
+- La pista automática entiende mejor los pedidos sucios y largos. Antes buscaba también con los avisos del sistema,
+  las rutas, la salida de comandos y los bloques de código que venían pegados al pedido, y de un pedido largo solo
+  miraba los primeros 300 caracteres. Tres palabras comunes juntas ya no alcanzan para dar pista.
+- Partir una nota larga ya no archiva lo pendiente. «Sin publicar», «por probar», «falta…» y lo de los últimos días se
+  quedan en la nota; el corte no cae en medio de una tabla; cada partición deja de sumar un renglón al índice, y las
+  partes se enlazan en el orden en que se leen. `--aplicar` guarda una copia antes de cambiar una nota.
+- Dos procesos a la vez ya no rompen la memoria al partir, ni guardan el historial al mismo tiempo, ni gastan dos
+  veces en el repaso de la noche.
+- Los enlaces a notas en carpetas o con nombres con espacios o paréntesis se escriben entre `<>` y el médico los
+  reconoce. Un renglón mal formado ya no puede dejar colgado al programa.
+- El médico es más rápido (cerca de la mitad del tiempo en una memoria grande): guarda entre una corrida y otra el `blame` de las notas y la historia del código, pide los
+  cambios de las anclas de a ocho, y «ya resuelto» solo mira los commits que comparten una palabra rara. Dice cuándo
+  git no contestó a tiempo en vez de afirmar que algo «no aparece». Lee el código en UTF-8 antes que en Latin-1.
+- Menos avisos falsos: un commit que la nota dice que es de otro repositorio, las rutas de un proyecto borrado a
+  propósito (`proyectos_borrados`), las notas históricas y una nota citada a través de un junction. «Pasado mañana» sin
+  fecha queda para revisar. `--descartar-aviso` acepta varios a la vez.
+- El servidor es más estricto: una firma sirve una sola vez en todas las rutas firmadas, las conexiones tienen tope de
+  tiempo, una firma con miles de cifras se rechaza sin romper el pedido y los temporales huérfanos se barren.
+- Lo aprendido del uso se guarda sin imágenes ni binarios y en formato compacto: el archivo pesa varias veces
+  menos.
+- Los procesos de fondo (rearmar el índice, refrescar el médico, el repaso) heredan la configuración de quien los
+  lanza. Antes, con `--demo` o con otra carpeta de datos, podían trabajar sobre la configuración por defecto.
+- La página: el dibujo deja de crear objetos y listas en cada cuadro, los paneles en vivo se repintan una vez por
+  cuadro y no con la pestaña oculta, y al reconectar ya no se repiten marcas ni se da por terminada una llamada larga
+  que sigue corriendo. El HTML de una nota ya no puede fabricar botones de la interfaz.
+- Nuevo en el mapa: «Solo problemas» y «Copiar para Claude», y la pestaña Historial en el panel de cada nota, con sus
+  versiones anteriores (solo lectura).
+- Nuevo: `.neuromapaignore`, para dejar carpetas y archivos fuera del mapa con patrones al estilo de `.gitignore`.
+- Nuevo: propiedades de Obsidian. `[[alias]]` enlaza a su nota, y las notas con `vencimiento` o `expires` vencido
+  avisan en `--salud`.
+- Nuevo: `--demo-en`, la demo con notas inventadas en inglés. La cara pública (README, guías, skills y conector) pasa
+  a inglés sin perder el español.
+
 ## 0.1.13
 
 - El aprendizaje puede evolucionar sus propias reglas. El repaso de cada noche repasa la historia real: antes de

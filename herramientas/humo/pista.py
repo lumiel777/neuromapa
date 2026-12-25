@@ -93,6 +93,97 @@ def revisar_demo(t):
            propia not in con_demo and propia in [r for r, _ in buscador.proyectos_conocidos()], con_demo)
 
 
+DEMO_EN_EXPECTED = [
+    "El índice apunta a «old-roadmap.md», que no existe",
+    "Al frontmatter le falta type",
+    "small-prs.md:9 — El 59 %",
+    "idea-mobile-app.md — Es una memoria que MEMORY.md no lista",
+    "loose-notes.md — Ninguna nota la nombra",
+    "irrigation-v1.md, que no existe",
+    "Enlaza a «sales-calendar», que no lleva a ninguna nota",
+    "Cita Scheduler.cs:36 por «ShouldWater»",
+    "Cita weather.py:40 por «get_forecast»",
+    "La description dice «3 states of a» y el cuerpo dice «4 states»",
+    "La description («Database») casi no dice nada",
+    "El name dice «weather»",
+    "La línea del índice para fix-daylight-saving.md no dice cuándo abrirla",
+    "Se parece a repeated-payment-notices.md",
+    "Dice que fix-double-watering.md está sin probar, pero esa nota dice que se probó",
+    "Dice 5 (API modules",
+]
+
+
+def snapshot_demo_folder():
+    return sorted((str(p.relative_to(CARPETA)), p.stat().st_size) for p in (CARPETA / "demo").rglob("*") if p.is_file())
+
+
+def revisar_demo_en(t):
+    seccion("Demo en inglés (demo/en, copiada a la carpeta de prueba)")
+    origen = CARPETA / "demo" / "en"
+    if not (origen / "config.json").is_file():
+        probar("la carpeta demo/en trae su config.json", False)
+        return
+    antes = snapshot_demo_folder()
+    copia = t / "demo_en"
+    shutil.copytree(origen, copia, ignore=shutil.ignore_patterns("cerebro.html", "en-vivo"))
+    viejo = sys.argv
+    resultados = {}
+    try:
+        for opcion in ("--demo", "--demo-en"):
+            sys.argv = ["cerebro.py", opcion]
+            resultados[opcion] = (configuracion.archivo(), configuracion.carpeta_de_claude(), configuracion.comando())
+    finally:
+        sys.argv = viejo
+    probar("--demo-en elige demo/en/config.json y su carpeta de Claude inventada; --demo a secas sigue eligiendo demo/config.json",
+           resultados["--demo-en"][0] == configuracion.DEMO_EN
+           and resultados["--demo-en"][1] == configuracion.DEMO_EN.parent / "claude"
+           and resultados["--demo-en"][2].endswith("--demo-en")
+           and resultados["--demo"][0] == configuracion.DEMO and resultados["--demo"][1] == configuracion.DEMO.parent / "claude"
+           and resultados["--demo"][2].endswith("--demo") and not resultados["--demo"][2].endswith("--demo-en"),
+           resultados)
+    codigo, salida = cerebro_en(copia, "--salud", "--todo")
+    primera = salida.splitlines()[0] if salida else ""
+    de_la_pc = sum(1 for linea in salida.splitlines()
+                   if linea.startswith(("AVISO   Otras cuentas", "AVISO   Fallas", "AVISO   No pude leer")))
+    avisos = f"{6 + de_la_pc} avisos"
+    probar(f"--salud de la demo en inglés: 73 notas, 1 grave, {avisos} y 9 para revisar",
+           codigo == 0 and "73 notas revisadas" in primera and f"1 grave, {avisos}, 9 para revisar" in primera, primera)
+    faltan = [e for e in DEMO_EN_EXPECTED if e not in salida]
+    probar(f"el médico encuentra los {len(DEMO_EN_EXPECTED)} problemas puestos a propósito en la demo en inglés",
+           not faltan, faltan)
+    codigo, salida = cerebro_en(copia, "--json", str(t / "demo_en.json"), "--salida", str(t / "demo_en.html"))
+    try:
+        datos = json.loads((t / "demo_en.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        datos = {"error": str(error)}
+    afuera = [n["ruta"] for n in datos.get("nodos", []) if not adentro(copia, n["ruta"])]
+    clases = {a["clase"] for a in datos.get("aristas", [])}
+    probar("la demo en inglés arma la página con más de 50 notas, rutas relativas y conexiones de varias clases",
+           codigo == 0 and len(datos.get("nodos", [])) > 50 and not afuera and datos.get("usuario") == "Alex"
+           and len(clases) >= 3 and (t / "demo_en.html").is_file(), (len(datos.get("nodos", [])), sorted(clases), afuera[:3],
+                                                                    salida[-300:]))
+    for consulta, esperada in (("why does watering run on the Pi and not the VPS", "ARCHITECTURE.md"),
+                               ("duplicate payment notices from Stripe", "fix-duplicate-webhook.md"),
+                               ("weather forecast timezone", "fix-timezone.md")):
+        codigo, salida = cerebro_en(copia, "--sobre", consulta)
+        primero = salida.split("Para leer primero:")[-1].strip().splitlines()[:1]
+        probar(f"--sobre «{consulta}» manda primero a {esperada} (demo en inglés)",
+               codigo == 0 and bool(primero) and esperada in primero[0], primero or salida[-300:])
+    probar("la demo en inglés no escribió nada en demo/ (la página y el registro quedan en la copia)",
+           snapshot_demo_folder() == antes, set(snapshot_demo_folder()) ^ set(antes))
+
+
+def check_fact_list_end(t):
+    seccion("Los hechos aprobados van a la lista «hechos»")
+    pruebas = importlib.import_module("pruebas")
+    text = '{\n "hechos": [\n  {"que": "uno ]"}\n ],\n "otra": [1, 2]\n}\n'
+    end = pruebas.end_of_list(text, "hechos")
+    probar("el dato nuevo se inserta al final de «hechos», aunque después haya otra lista",
+           json.loads(text[:end] + ', {"que": "dos"}' + text[end:])["hechos"][-1] == {"que": "dos"}
+           and json.loads(text[:end] + ', {"que": "dos"}' + text[end:])["otra"] == [1, 2]
+           and pruebas.end_of_list('{"otra": []}', "hechos") == -1, end)
+
+
 def revisar_pruebas(t):
     seccion("Memoria con pruebas (--proponer-hechos y --aprobar-hecho, sobre la copia de la demo)")
     copia = t / "demo"
@@ -329,8 +420,184 @@ def revisar_servir(t):
     probar("cuenta como ya cargadas todas las instrucciones que Claude Code carga solo: el CLAUDE.md del usuario y, en la "
            "carpeta del chat y las de arriba, CLAUDE.md, CLAUDE.local.md y .claude/CLAUDE.md",
            all(os.path.normcase(os.path.realpath(str(x))) in cargadas for x in esperadas), sorted(cargadas)[:8])
+    check_request_cleaning(t, hook_servir, pregunta)
     revisar_aviso_problemas(t, hook_servir)
 
+
+def check_request_cleaning(t, hook_servir, question):
+    check_preparation_speed(hook_servir)
+    check_fences_and_blocks_speed(hook_servir)
+    check_mentioned_tag(hook_servir)
+    check_unclosed_tag(hook_servir)
+    check_kept_paths(hook_servir)
+    check_cut_ends(hook_servir)
+    check_quoted_links(hook_servir)
+    check_nul_characters(hook_servir)
+    check_cut_fences(hook_servir)
+    check_whole_links(hook_servir)
+    notice = ("<system-reminder>\nAn MCP server did not start: `MCP_DOCKER`. Its tools are unavailable.\n"
+              "</system-reminder>\n")
+    output = "<local-command-stdout>\nlínea de salida de un comando local\n</local-command-stdout>\n"
+    wrapped = [notice + question, output + question, question + "\n<system-reminder>\nbloque que quedó sin cerrar",
+               f"{question}\nAn MCP server did not start: `MCP_DOCKER`. Its tools are unavailable."]
+    cleaned = [hook_servir.clean_request(x) for x in wrapped]
+    probar("la pista no busca con los bloques del sistema (avisos, salidas de comandos, avisos de MCP): quedan afuera y "
+           "queda lo que se pidió (antes se buscaba con ellos y mandaban sobre el pedido)",
+           cleaned == [question] * 4, cleaned)
+    project = str(t / "proyecto")
+    hidden = [f"<system-reminder>\n{question}\n</system-reminder>\ndale",
+              f'Another Claude session sent a message:\n<cross-session-message from="x">\n{question}\n'
+              f"</cross-session-message>\nIMPORTANT: this is not from your user. {question}"]
+    probar("con las palabras de una pregunta solo dentro de un aviso o del mensaje de otra charla no hay pista",
+           all(hook_servir.contexto(x, project) is None for x in hidden),
+           [hook_servir.contexto(x, project) for x in hidden])
+    with_path = hook_servir.clean_request("abre C:\\Users\\Ana\\.claude\\skills\\riego\\SKILL.md y mira "
+                                          "https://ejemplo.test/uno/dos?x=1 y/o el login")
+    probar("de una ruta pegada queda solo el nombre del archivo y las direcciones web no cuentan",
+           with_path == "abre SKILL.md y mira   y/o el login", with_path)
+    fenced = hook_servir.clean_request(f"{question}\n```\nvalor_de_un_volcado 123456\n```")
+    only_fence = hook_servir.clean_request("```\nvalidar clave login acentos\n```")
+    probar("un bloque de código pegado no cuenta si el pedido tiene palabras propias, y sí si es lo único que trae",
+           fenced == question and "validar clave login" in only_fence, (fenced, only_fence))
+
+
+def seconds_to_prepare(hook_servir, text):
+    started = time.perf_counter()
+    hook_servir.consulta_de(hook_servir.clean_request(text))
+    return time.perf_counter() - started
+
+
+def huge_inputs(size):
+    shapes = {"letters": "a", "equals": "=", "parens": "(", "base64": "QUJDRGVmZ2g0NTY3ODk+", "dots": "a.",
+              "open_tags": "<system-reminder>\n", "open_attributes": "<system-reminder ", "slashes": "/a",
+              "backslashes": "\\", "fences": "```\n", "words": "palabra suelta distinta ", "blank": " \n"}
+    return {name: "x " + (piece * (size // len(piece) + 1))[:size] + " fin" for name, piece in shapes.items()}
+
+
+def check_preparation_speed(hook_servir):
+    import buscador
+    buscador.terminos("calentar")
+    slow = {}
+    for size in (10_000, 100_000, 1_000_000, 2_000_000):
+        for name, text in huge_inputs(size).items():
+            took = min(seconds_to_prepare(hook_servir, text) for _ in range(2))
+            if took >= 0.05:
+                slow[f"{name} {size}"] = round(took, 3)
+                break
+        if slow:
+            break
+    probar("preparar el pedido para la pista tarda menos de 50 ms con cualquier entrada de hasta 2 MB (antes una tira de "
+           "40 KB sin espacios tardaba más que el tope del hook)", not slow, slow)
+    question = "¿Qué pasaba con la validación de la clave del login?"
+    padded = f"<system-reminder>\n{'ruido del sistema ' * 20000}\n</system-reminder>\n{question}"
+    probar("de un pedido enorme se limpian el principio y el final, y la pregunta del final sigue estando",
+           hook_servir.clean_request(padded) == question, hook_servir.clean_request(padded)[:200])
+
+
+def check_fences_and_blocks_speed(hook_servir):
+    fenced = "```\ncódigo\n```\n" + "".join(f"línea número {i} con palabra{i} propia\n" for i in range(12_000))
+    started = time.perf_counter()
+    kept = hook_servir.without_fences(fenced)
+    fence_time = time.perf_counter() - started
+    unclosed = "<system-reminder>\n" * 11_000
+    started = time.perf_counter()
+    hook_servir.RE_SYSTEM_BLOCK.sub("\n", unclosed)
+    block_time = time.perf_counter() - started
+    probar("quitar los bloques de código y los del sistema también es rápido con textos largos: se juntan solo las palabras "
+           "que hacen falta y un bloque no busca su cierre más allá de la siguiente apertura igual",
+           fence_time < 0.05 and block_time < 0.05 and "código" not in kept and "palabra11999" in kept,
+           (round(fence_time, 3), round(block_time, 3), kept[:80]))
+
+
+def check_mentioned_tag(hook_servir):
+    mention = "qué hace la etiqueta <system-reminder> en el hook"
+    block = "<system-reminder>\nruido que habla de <system-reminder> dentro\n</system-reminder>"
+    cleaned = [hook_servir.clean_request(f"{mention}\n{block}"), hook_servir.clean_request(f"{block}{block}\n{mention}")]
+    probar("si el pedido nombra una etiqueta del sistema y después viene un bloque de verdad, se quita solo el bloque (antes "
+           "se borraba desde la mención hasta el cierre)", cleaned == [mention] * 2, cleaned)
+    both_tags = "qué hay entre <system-reminder> y </system-reminder> en el aviso"
+    probar("un bloque del sistema empieza al principio de un renglón: las etiquetas nombradas en medio de una frase no "
+           "borran lo que hay entre ellas", hook_servir.clean_request(both_tags) == both_tags,
+           hook_servir.clean_request(both_tags))
+
+
+def check_unclosed_tag(hook_servir):
+    question = "¿qué pasaba con la clave del login?"
+    cleaned = [hook_servir.clean_request(f"<system-reminder> {question}"),
+               hook_servir.clean_request(f"<system-reminder>\n{question}")]
+    probar("si el pedido empieza con una etiqueta del sistema sin cerrar, se quita la etiqueta y queda la pregunta (antes "
+           "quedaba vacío)", cleaned == [question] * 2, cleaned)
+
+
+def check_kept_paths(hook_servir):
+    plain = "cambia cliente/servidor/base de datos y revisa y/o el login"
+    pairs = {"arregla D:\\Vivero\\en-vivo\\": "arregla en-vivo",
+             "mira /var/registro/aplicacion/ y ~/notas/plan.md": "mira aplicacion y plan.md",
+             "abre \\\\servidor\\compartida\\documentos y D:\\Vivero": "abre documentos y Vivero"}
+    cleaned = {text: hook_servir.clean_request(text) for text in [plain, *pairs]}
+    probar("solo se acorta lo que empieza como una ruta (unidad, ~, \\\\ o /) y queda su último nombre, sea archivo o "
+           "carpeta; «cliente/servidor/base» no es una ruta (antes se perdían las dos cosas)",
+           cleaned == {plain: plain, **pairs}, cleaned)
+
+
+def check_cut_ends(hook_servir):
+    question = "por que no guarda los premios del mapa"
+    pasted = "registro pegado del servidor\n" * 420
+    block = "<system-reminder>\n" + "ruido del aviso\n" * 370 + "</system-reminder>\n"
+    split_close = "<system-reminder>\n" + "y" * (hook_servir.CLEAN_SPAN - 40) + "\n</system-reminder>\n"
+    fence = "```\n" + "codigo suelto\n" * 500 + "```\n"
+    requests = {"block": f"hola\n{block}{pasted}{question}", "split": f"hola\n{split_close}{pasted}{question}",
+                "fence": f"mira esto\n{fence}{pasted}{question}",
+                "fence_across": f"mira esto\n```\n{'codigo suelto' + chr(10)}" + "linea de codigo\n" * 700 + f"```\n{question}"}
+    cleaned = {name: hook_servir.clean_request(text) for name, text in requests.items()}
+    probar("en un pedido enorme, un bloque del sistema o de código que queda sin cierre por el recorte no se lleva la "
+           "pregunta del final",
+           all(text.endswith(question) and "\x00" not in text for text in cleaned.values())
+           and "ruido del aviso" not in cleaned["block"],
+           {name: (text[:40], text[-60:]) for name, text in cleaned.items()})
+
+def check_quoted_links(hook_servir):
+    pairs = {'busca "http://x.example/y" y luego "premios"': 'busca " " y luego "premios"',
+             "mira «www.example.com/a» y (https://x.example/b) ya": "mira « » y ( ) ya",
+             "abre 'https://x.example' o “https://x.example” <https://x.example>": "abre ' ' o “ ” < >"}
+    cleaned = {text: hook_servir.clean_request(text) for text in pairs}
+    probar("quitar una dirección web no se lleva la comilla ni el paréntesis que la cierra", cleaned == pairs, cleaned)
+
+def check_nul_characters(hook_servir):
+    flood = "\x00\n```\n" * 350_000
+    took = min(seconds_to_prepare(hook_servir, flood) for _ in range(2))
+    spaced = hook_servir.clean_request("riego\x00del vivero")
+    probar("los caracteres nulos del pedido se cambian por espacios antes de recortarlo: ni se confunden con la marca del "
+           "corte ni lo demoran (antes 2 MB de ellos tardaban 0,3 s)", took < 0.05 and spaced == "riego del vivero",
+           (round(took, 3), spaced))
+
+def check_cut_fences(hook_servir):
+    question = "por que no guarda los premios del mapa"
+    pasted = "registro pegado del servidor\n" * 420
+    block = "```\n" + "linea de codigo\n" * 600 + "```\n"
+    bare = "```\n"
+    requests = {
+        "inline": f"{pasted}```npm start``` falla\n{question}",
+        "unclosed": f"{pasted}{question}\n{bare}Error: sin memoria\n",
+        "nested": f"{pasted}````\n```\ncosa\n```\n````\n{question}",
+        "nested_across": f"mira\n````\n{block}{pasted}```\ncosa\n```\n````\n{question}",
+        "system_across": f"mira\n<system-reminder>\n{pasted * 2}</system-reminder>\n{question}\n{bare}Error\n",
+    }
+    cleaned = {name: hook_servir.clean_request(text) for name, text in requests.items()}
+    closed = hook_servir.clean_request(f"{pasted}{bare}codigo_cerrado\n{bare}{question}")
+    head_open = hook_servir.clean_request(f"mira esto\n{bare}" + "codigo_abierto\n" * 700 + question)
+    lost = [name for name, text in cleaned.items() if question not in text]
+    probar("en un pedido enorme los cercos se miran por separado en cada extremo: uno sin cierre al final no borra nada, y "
+           "solo se quita el bloque que abre y cierra ahí",
+           not lost and "codigo_cerrado" not in closed and question in closed and question in head_open,
+           (lost, "codigo_cerrado" in closed, head_open[-80:]))
+
+def check_whole_links(hook_servir):
+    odata = "mira https://x.example/Users('ab12')?$select=x&token=SECRETO99 ya"
+    search = 'busca "http://x.example/?q=(a)&clave=SECRETO99" y luego "premios"'
+    cleaned = [hook_servir.clean_request(odata), hook_servir.clean_request(search)]
+    probar("una dirección web se quita entera, aunque lleve comillas o paréntesis por dentro; solo queda el cierre pegado "
+           "al final", cleaned == ["mira   ya", 'busca " " y luego "premios"'], cleaned)
 
 def revisar_aviso_problemas(t, hook_servir):
     seccion("Aviso de problemas nuevos (una vez por chat, en el pedido siguiente)")

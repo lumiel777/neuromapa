@@ -15,7 +15,7 @@ import cerebro as nucleo
 import configuracion
 import permisos
 import procesos
-from archivos import es_sensible, escribir_atomico, leer_objeto_json
+from archivos import es_sensible, escribir_atomico, hay_candados, leer_objeto_json, soltar_candado, tomar_candado
 from textos import cantidad, miles
 
 CARPETA = Path(nucleo.DATOS) / "historial"
@@ -29,6 +29,7 @@ TOPE_VERSIONES_BUSCADAS = 100
 TOPE_CAMBIOS = 15
 TOPE_HALLAZGOS = 20
 _limite = [None]
+_timed_out = [False]
 TOPE_RENGLONES = 3
 LARGO_RENGLON = 200
 TOPE_NOMBRES = 20
@@ -69,10 +70,14 @@ def git(carpeta, *argumentos, binario=False, entrada=None):
     entorno = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     espera = ESPERA if _limite[0] is None else min(ESPERA, _limite[0] - time.monotonic())
     if espera <= 0:
+        _timed_out[0] = True
         return None
     try:
         proceso = procesos.correr(orden, timeout=espera, cwd=carpeta, env=entorno, input=entrada,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        _timed_out[0] = True
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     if proceso.returncode != 0:
@@ -153,6 +158,20 @@ def guardar_carpeta(carpeta):
 def guardar():
     if not hay_git():
         return False
+    try:
+        permisos.crear(CARPETA)
+    except OSError:
+        return False
+    lock = tomar_candado(str(CARPETA / "estado.lock"))
+    if lock is None and hay_candados():
+        return False
+    try:
+        return save_versions()
+    finally:
+        soltar_candado(lock)
+
+
+def save_versions():
     estado = leer_objeto_json(ESTADO)
     fallas = dict(estado["fallas"]) if isinstance(estado.get("fallas"), dict) else {}
     antes = dict(fallas)
@@ -344,6 +363,7 @@ def main_buscar(buscado):
         print(linea_salud() or "No hay carpetas de memoria en la configuración.")
         return 1
     guardar()
+    _timed_out[0] = False
     encontrado = False
     for carpeta in lista:
         todos = hallazgos(carpeta, buscado)
@@ -361,6 +381,9 @@ def main_buscar(buscado):
         if len(todos) > TOPE_HALLAZGOS:
             print(f"  … y {len(todos) - TOPE_HALLAZGOS} cambios más antiguos.")
         print(f"  Hoy está en: {', '.join(hoy)}." if hoy else "  Hoy no está en ninguna nota.")
+    if _timed_out[0]:
+        print("git no contestó a tiempo, así que el historial no se revisó entero y puede faltar algo. Vuelve a probar en un momento.")
+        return 0 if encontrado else 1
     if not encontrado:
         print(f"«{buscado}» no aparece en la memoria de hoy ni en su historial.")
     return 0
@@ -473,3 +496,68 @@ def main_al(consulta, cuando, sobre=True, todo=False, maximo=8):
 
 def main(argumento):
     return main_buscar(argumento) if argumento else main_cambios()
+
+
+RE_VERSION_HEX = re.compile(r"[0-9a-f]{7,40}\Z")
+NOTE_VERSIONS_LIMIT = 30
+NOTE_TEXT_LIMIT = 200 * 1024
+NOTE_VIEW_MODES = ("texto", "diff")
+
+
+def note_location(path):
+    if not hay_git() or not path:
+        return None
+    real = os.path.realpath(str(path))
+    for folder in carpetas():
+        try:
+            relative = os.path.relpath(real, folder).replace(os.sep, "/")
+        except ValueError:
+            continue
+        if relative == ".." or relative.startswith("../") or os.path.isabs(relative):
+            continue
+        if (relative.lower().endswith(".md") and not fuera_del_historial(folder, relative)
+                and (repo_de(folder) / "HEAD").is_file()):
+            return folder, relative
+    return None
+
+
+def note_versions(folder, relative):
+    output = git(folder, "--literal-pathspecs", "log", f"-n{NOTE_VERSIONS_LIMIT}", "--format=@%H %ct", "--numstat",
+                 "--no-renames", "--", relative)
+    if output is None:
+        return None
+    versions = []
+    for line in output.splitlines():
+        if line.startswith("@"):
+            full, _, moment = line[1:].partition(" ")
+            if RE_VERSION_HEX.fullmatch(full) and moment.isdigit():
+                versions.append({"completo": full, "hash": full[:7], "t": int(moment), "mas": 0, "menos": 0})
+        elif line.count("\t") >= 2 and versions:
+            added, removed, _ = line.split("\t", 2)
+            versions[-1]["mas"] = int(added) if added.isdigit() else 0
+            versions[-1]["menos"] = int(removed) if removed.isdigit() else 0
+    return versions
+
+
+def cut_note_text(data):
+    raw = data if isinstance(data, bytes) else data.encode("utf-8")
+    cut = len(raw) > NOTE_TEXT_LIMIT
+    return raw[:NOTE_TEXT_LIMIT].decode("utf-8", "ignore").replace("\r\n", "\n"), cut
+
+
+def note_version_view(folder, relative, wanted, mode):
+    if mode not in NOTE_VIEW_MODES or not RE_VERSION_HEX.fullmatch(str(wanted)):
+        return None
+    versions = note_versions(folder, relative)
+    full = next((v["completo"] for v in versions or [] if v["completo"].startswith(wanted)), None)
+    if full is None:
+        return None
+    if mode == "texto":
+        data = git(folder, "--literal-pathspecs", "show", f"{full}:{relative}", binario=True)
+    else:
+        data = git(folder, "--literal-pathspecs", "diff-tree", "-p", "--root", "--no-commit-id", "--no-renames", full,
+                   "--", relative)
+    if data is None:
+        return None
+    text, cut = cut_note_text(data)
+    return {"modo": mode, "hash": full[:7], "texto": text, "recortado": cut}

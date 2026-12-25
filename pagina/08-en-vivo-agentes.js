@@ -281,12 +281,16 @@
     const RIO_CARRILES = 5;
     const RIO_ALTO = 20;
     const rio = { eventos: [], caja: $('#rio'), lienzo: $('#rio-lienzo'), cuentas: [], sobre: null };
+    const sameEvent = (a, b) => a.t === b.t && a.s === b.s && a.a === b.a && a.e === b.e && a.id === b.id && a.k === b.k && a.f === b.f;
     function anotarRio(ev, pintar) {
       if (!ev || ev.repite || !ev.s || (ev.e || 'post') === 'pre' || !(Number(ev.t) > 0)) return;
+      if (!pintar && rio.eventos.some(seen => sameEvent(seen, ev))) return;
+      const lastSeen = rio.eventos[rio.eventos.length - 1];
       rio.eventos.push(ev);
+      if (lastSeen && ev.t < lastSeen.t) rio.eventos.sort((a, b) => a.t - b.t);
       const corte = Date.now() / 1000 - RIO_VENTANA - 60;
       while (rio.eventos.length && (rio.eventos[0].t < corte || rio.eventos.length > 2000)) rio.eventos.shift();
-      if (pintar) pintarRio();
+      if (pintar) repaintLater('river');
     }
     function textoCuenta(ev) {
       const c = chats.get(ev.s);
@@ -572,9 +576,44 @@
       resumen.classList.toggle('esperando', esperan.length > 0);
     }
 
+    const callKey = ev => ev.id || [ev.a || '', ev.k || '', ev.f || ''].join('|');
+
+    function dropFinishedCalls(events, keepUnseen) {
+      const open = new Map();
+      const closed = new Set();
+      events.forEach(ev => {
+        if (!ev.s) return;
+        const e = ev.e || 'post';
+        if (e === 'fin' || e === 'cierre') {
+          open.delete(ev.s);
+          closed.add(ev.s);
+          return;
+        }
+        if (e !== 'pre' && e !== 'post' && e !== 'falla') return;
+        let calls = open.get(ev.s);
+        if (!calls) open.set(ev.s, calls = new Map());
+        calls.set(callKey(ev), e === 'pre');
+      });
+      const windowStart = events.reduce((first, ev) => ev.t && ev.t < first ? ev.t : first, Infinity);
+      const expired = Date.now() / 1000 - 600;
+      chats.forEach(c => {
+        const calls = open.get(c.id);
+        let removed = false;
+        c.enCurso.forEach((v, key) => {
+          const running = calls && calls.get(key);
+          const unseenIsOver = closed.has(c.id) || (!keepUnseen && (!(v.t < windowStart) || v.t < expired));
+          const finished = running === false || (running === undefined && unseenIsOver);
+          if (!finished) return;
+          c.enCurso.delete(key);
+          removed = true;
+        });
+        if (removed && !c.enCurso.size) c.actual = '';
+      });
+    }
+
     function chatPre(c, ev) {
       if (!c || (ev.id && c.terminados.has(ev.id))) return;
-      c.enCurso.set(ev.id || String(ev.t), { t: ev.t });
+      c.enCurso.set(callKey(ev), { t: ev.t });
       c.estado = 'trabajando';
       const que = frase(ev);
       const n = destinoDe(ev);
@@ -594,7 +633,8 @@
 
     function chatPost(c, ev) {
       if (!c) return;
-      if (ev.id) { c.enCurso.delete(ev.id); c.terminados.set(ev.id, ev.t || 0); }
+      c.enCurso.delete(callKey(ev));
+      if (ev.id) c.terminados.set(ev.id, ev.t || 0);
       const limite = Date.now() / 1000 - 600;
       c.enCurso.forEach((v, k) => { if (v.t < limite) c.enCurso.delete(k); });
       c.terminados.forEach((t, k) => { if (t < limite) c.terminados.delete(k); });
@@ -616,7 +656,8 @@
 
     function chatFalla(c, ev) {
       if (!c) return;
-      if (ev.id) { c.enCurso.delete(ev.id); c.terminados.set(ev.id, ev.t || 0); }
+      c.enCurso.delete(callKey(ev));
+      if (ev.id) c.terminados.set(ev.id, ev.t || 0);
       const limite = Date.now() / 1000 - 600;
       c.enCurso.forEach((v, k) => { if (v.t < limite) c.enCurso.delete(k); });
       c.terminados.forEach((t, k) => { if (t < limite) c.terminados.delete(k); });
@@ -658,10 +699,9 @@
         c.estado = 'cerrado';
         c.tFin = ahora;
       } else if (ev.e === 'sub-fin') {
-        const k = ev.a && c.subs.has(ev.a) ? ev.a : c.subs.keys().next().value;
-        if (k !== undefined) {
-          despedir(c, c.subs.get(k));
-          c.subs.delete(k);
+        if (ev.a && c.subs.has(ev.a)) {
+          despedir(c, c.subs.get(ev.a));
+          c.subs.delete(ev.a);
         }
       }
     }
@@ -896,6 +936,9 @@
       });
       CAMPOS_CIFRAS.forEach(k => { if (k in ev && !(Array.isArray(ev[k]) && ev[k].every(Number.isFinite))) delete ev[k]; });
       CAMPOS_NUMERO.forEach(k => { if (k in ev && !(Number.isFinite(ev[k]) && ev[k] >= 0)) delete ev[k]; });
+      if ('to' in ev && !(Number.isFinite(ev.to) && ev.to > 0 && ev.to < ahora + 86400)) delete ev.to;
+      if ('otro' in ev && !(ev.otro && typeof ev.otro === 'object' && typeof ev.otro.s === 'string')) delete ev.otro;
+      ['repite', 'demo'].forEach(k => { if (k in ev && typeof ev[k] !== 'boolean') delete ev[k]; });
       if ('fp' in ev && !(Array.isArray(ev.fp) && ev.fp.every(m => Array.isArray(m) && m.length === 4 && typeof m[0] === 'string'
           && Number.isFinite(m[1]) && Number.isFinite(m[2]) && typeof m[3] === 'string'))) delete ev.fp;
       return ev;
@@ -938,7 +981,7 @@
       aprenderDe(ev);
       recordarPista(ev);
       reaccionar(ev);
-      pintarChats();
+      repaintLater('chats');
       anotarRio(ev, true);
       asegurarChats();
       if (document.hidden && anim.efectos.length) vaciarEfectos();
@@ -946,6 +989,7 @@
     function podarVivo() {
       const ahora = Date.now();
       const segundos = ahora / 1000;
+      pruneHits(performance.now());
       archivos.forEach((a, k) => { if (!(a.t >= segundos - 1800)) archivos.delete(k); });
       ediciones.forEach((lista, k) => { if (!lista.length || segundos - lista[lista.length - 1].t > VENTANA_CHOQUE) ediciones.delete(k); });
       avisados.forEach((t, k) => { if (segundos - t > VENTANA_CHOQUE) avisados.delete(k); });
@@ -960,9 +1004,13 @@
     setInterval(() => {
       if (document.hidden && anim.efectos.length) vaciarEfectos();
       podarVivo();
+      if (document.hidden) {
+        if (vencerChats(performance.now())) repaintLater('chats');
+        return;
+      }
       if (memorias.size) recalcularCabeza();
       if (!chats.size) return;
-      if (vencerChats(performance.now())) pintarChats();
+      vencerChats(performance.now());
       for (const c of chats.values()) if (c.estado === 'trabajando' && c.enCurso.size) { despertar(); break; }
       asegurarChats();
       pintarChats();
@@ -996,7 +1044,7 @@
       const choque = anotarChoque(ev);
       if (choque) fila(choque, false);
       anotarArchivo(ev);
-      pintarProgramando();
+      repaintLater('programming');
       if (ev.k === 'consulta' && !ev.demo) refrescarUso();
       const n = notaDe(ev);
       brasaDe(ev, n, performance.now());
@@ -1010,7 +1058,7 @@
           }
           if (cuenta || porConsola(ev)) sumarUso(x, ev, false);
         });
-        if (suma && vivo.calor) { pintarUso(); pedirDibujo(); }
+        if (suma && vivo.calor) { repaintUsageLater(); pedirDibujo(); }
       }
       const suChat = chats.get(ev.s);
       const previo = (suChat && suChat.ultimaNota) || vivo.previo;
@@ -1459,7 +1507,7 @@
       const pausas = eventos.filter(ev => ev._pausa).length;
       clearTimeout(repite.cierre);
       Object.assign(repite, {
-        activa: true, eventos, i: 0, va: 0, pausaHasta: 0, detenida: false, tPrev: performance.now(), pendientes: [], cola: [], fin: 0, hora: '', cifras: '',
+        activa: true, queueOverflowed: false, eventos, i: 0, va: 0, pausaHasta: 0, detenida: false, tPrev: performance.now(), pendientes: [], cola: [], fin: 0, hora: '', cifras: '',
         vel: velocidadCercana(activo / Math.max(20, DURACION_IDEAL - pausas * PAUSA_REAL / 1000)),
         t0: eventos[0].t, t1: eventos[eventos.length - 1].t, cuentas: { mensajes: 0, commits: 0, agentes: new Set(), notas: new Set() }
       });
@@ -1494,7 +1542,12 @@
         const cola = repite.cola.splice(0);
         let lista = [];
         let reemplaza = false;
-        cola.forEach(([tipo, dato]) => {
+        const reopen = repite.queueOverflowed && liveSource && liveSource.readyState !== EventSource.CLOSED;
+        if (reopen) {
+          liveSource.close();
+          conectar();
+        }
+        if (!reopen) cola.forEach(([tipo, dato]) => {
           if (tipo === 'previos') { lista = dato.slice(); reemplaza = true; }
           else lista.push(dato);
         });
@@ -1632,8 +1685,10 @@
     if (guardado === 'uso') ponerColor(true);
 
     let reintentos = 0;
+    let liveSource = null;
     function conectar() {
       const fuente = new EventSource('/eventos');
+      liveSource = fuente;
       fuente.addEventListener('open', () => {
         reintentos = 0;
         caja.classList.add('conectado');
@@ -1673,6 +1728,7 @@
         if (!ev) return;
         if (!repite.activa) recibirSeguro(ev);
         else if (repite.cola.length < COLA_TOPE) repite.cola.push(['accion', ev]);
+        else repite.queueOverflowed = true;
       });
       fuente.addEventListener('cambio', () => { recargar.hidden = false; });
     }
@@ -1699,6 +1755,7 @@
         if (hace < VENTANA_TOQUES) brasaDe(ev, notaDe(ev), ahora - hace);
       });
       encenderBrasas();
+      dropFinishedCalls(lista, sumar);
       lista.forEach(ev => {
         const c = chatDe(ev);
         if (!c) return;

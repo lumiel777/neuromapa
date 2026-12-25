@@ -1,0 +1,163 @@
+{
+ "usuario": "Alex",
+ "lobulos": {
+  "prefrontal": "Prefrontal · Instructions",
+  "frontal": "Frontal · Ideas and plans",
+  "temporal": "Temporal · Nursery memory",
+  "parietal": "Parietal · trailbot memory",
+  "occipital": "Occipital · Nursery documents",
+  "cerebelo": "Cerebellum · trailbot docs",
+  "tronco": "Brainstem · Archive"
+ },
+ "fuentes": [
+  {
+   "id": "instructions",
+   "nombre": "Instructions (CLAUDE.md)",
+   "color": "#F59F00",
+   "patron": "CLAUDE.md",
+   "raices": [
+    [
+     "claude",
+     false,
+     "user"
+    ],
+    [
+     "proyectos/nursery",
+     false,
+     "nursery"
+    ],
+    [
+     "proyectos/trailbot",
+     false,
+     "trailbot"
+    ]
+   ],
+   "foco": true,
+   "prioridad": 1,
+   "lobulo": "prefrontal"
+  },
+  {
+   "id": "memory-nursery",
+   "nombre": "Memory · nursery",
+   "color": "#E64980",
+   "memoria": true,
+   "proyecto": "proyectos/nursery",
+   "raices": [
+    [
+     "claude/projects/C--alex-nursery/memory",
+     false,
+     ""
+    ]
+   ],
+   "foco": true,
+   "prioridad": 0,
+   "lobulo": "temporal"
+  },
+  {
+   "id": "memory-trailbot",
+   "nombre": "Memory · trailbot",
+   "color": "#F783AC",
+   "memoria": true,
+   "proyecto": "proyectos/trailbot",
+   "raices": [
+    [
+     "claude/projects/C--alex-trailbot/memory",
+     false,
+     ""
+    ]
+   ],
+   "foco": true,
+   "prioridad": 0,
+   "lobulo": "parietal"
+  },
+  {
+   "id": "nursery-docs",
+   "nombre": "Nursery · Documents",
+   "color": "#12B886",
+   "raices": [
+    [
+     "proyectos/nursery/docs",
+     true,
+     ""
+    ]
+   ],
+   "foco": true,
+   "lobulo": "occipital"
+  },
+  {
+   "id": "trailbot-docs",
+   "nombre": "trailbot · Docs",
+   "color": "#5C7CFA",
+   "raices": [
+    [
+     "proyectos/trailbot/docs",
+     true,
+     ""
+    ]
+   ],
+   "foco": true,
+   "lobulo": "cerebelo"
+  },
+  {
+   "id": "ideas",
+   "nombre": "Ideas and decisions",
+   "color": "#51CF66",
+   "raices": [
+    [
+     "ideas",
+     false,
+     ""
+    ]
+   ],
+   "registro": true,
+   "foco": true,
+   "peso_busqueda": 0.7,
+   "planes_vigentes": true,
+   "lobulo": "frontal"
+  },
+  {
+   "id": "archive",
+   "nombre": "Archive",
+   "color": "#868E96",
+   "raices": [
+    [
+     "archive",
+     false,
+     ""
+    ]
+   ],
+   "historico": true,
+   "prioridad": 3,
+   "lobulo": "tronco"
+  }
+ ],
+ "proyectos": [
+  {
+   "raiz": "proyectos/nursery",
+   "alias": "nursery",
+   "extensiones": [
+    "cs",
+    "json"
+   ],
+   "codigo": [
+    "proyectos/nursery/src"
+   ]
+  },
+  {
+   "raiz": "proyectos/trailbot",
+   "alias": "trailbot",
+   "extensiones": [
+    "py",
+    "csv"
+   ],
+   "codigo": [
+    "proyectos/trailbot/bot"
+   ]
+  }
+ ],
+ "prefijos_tabla": [
+  "stock",
+  "irrigation",
+  "trail"
+ ]
+}

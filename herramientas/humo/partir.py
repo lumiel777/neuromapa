@@ -1,6 +1,10 @@
 from humo.base import *
 
 
+def lost_lines(before, after):
+    return [r for r in before if r not in after and not (r.startswith("- ") and any(x.startswith(r) for x in after))]
+
+
 def revisar_partir_en_varias(t):
     seccion("Partir sola en tantas partes como haga falta, en una sola pasada")
     import datetime
@@ -57,8 +61,8 @@ def revisar_partir_en_varias(t):
            and len(diario.read_bytes()) < 0.85 * tope and "día 45\n" in historias[0].read_text(encoding="utf-8"),
            (salida[-500:], {h.name: len(h.read_bytes()) for h in historias}, len(diario.read_bytes())))
     agregados = [r for r in renglones() if r not in todos]
-    probar("en todo eso no se pierde ni un renglón, y cada partida queda en el registro de partidas",
-           not [r for r in todos if r not in renglones()] and len(agregados) < 60
+    probar("en todo eso no se pierde ni un renglón (los del índice solo crecen), y cada partida queda en el registro de "
+           "partidas", not lost_lines(todos, renglones()) and len(agregados) < 60
            and salida.count("Partió sola") >= len(partes) - 1 + len(historias),
            (len(agregados), salida.count("Partió sola")))
 
@@ -385,6 +389,282 @@ def revisar_partir_sola(t):
            codigo != 0 and "partir_sola" in salida and "Traceback" not in salida, salida[-300:])
 
 
+def check_pending_stays(t):
+    seccion("Lo pendiente no se archiva")
+    import datetime
+    ordenar = importlib.import_module("ordenar")
+    hoy = datetime.date(2026, 10, 10)
+
+    def chosen(marks, heading=""):
+        text = "# Registro\n\n" + heading + "".join(
+            f"## {(hoy - datetime.timedelta(days=d)).isoformat()} — arreglo {d}\n\n- **Problema:** " + "x" * 900
+            + f"\n- {marks.get(d, 'listo')}.\n\n" for d in range(19, -1, -1))
+        pieces = ordenar.piezas_de(ordenar.renglones_de(text))
+        found = ordenar.elegir_viejas(pieces, len(text.encode()), 1, hoy, 3)
+        return found and (found["entradas"], (hoy - found["ultima"]).days)
+
+    words = ("Queda PENDIENTE", "RETOMAR ACÁ", "EN CURSO", "Falta publicar", "Se espera el OK", "- [ ] probar",
+             "sin probar", "pending review")
+    probar("una entrada que dice pendiente, RETOMAR, EN CURSO, falta, espera o sin marcar no se archiva: la tanda, que va "
+           "seguida, sale de un solo lado de ella (el que más alivia)", all(chosen({14: w}) == (10, 4) for w in words),
+           [(w, chosen({14: w})) for w in words])
+    probar("si la más vieja está pendiente, se queda ella y las que siguen se archivan; y las palabras parecidas no frenan",
+           chosen({19: "pendiente"}) == (15, 4) and chosen({14: "salió distinto de lo esperado, todo bien"}) == (16, 4),
+           (chosen({19: "pendiente"}), chosen({14: "salió distinto de lo esperado, todo bien"})))
+
+
+def check_unfinished_words(t):
+    seccion("Lo hecho a medias tampoco se archiva")
+    ordenar = importlib.import_module("ordenar")
+    lines = ["HECHO sin publicar"] + [f"sin {w}" for w in ("aplicar", "verificar", "subir", "arreglar", "instalar",
+                                                          "mezclar")] + ["queda por probar", "está por publicar"]
+    missed = [x for x in lines if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("«sin publicar», «sin aplicar», «por probar» y parecidas cuentan como pendiente", not missed, missed)
+    settled = ["ya no hace falta nada", "no quedan pendientes", "no hay nada pendiente", "quedó sin pendientes",
+               "bajó el tiempo de espera", "lista de espera llena", "How to do this", "ya no falta", "nothing pending",
+               "se borró TODO el caché"]
+    wrong = [x for x in settled if ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("las negaciones y los usos que no son un estado no cuentan como pendiente", not wrong, wrong)
+    tags = ["TODO: revisar", "TODO subir", "to-do: subir", "[TODO] subir"]
+    missed = [x for x in tags if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("«TODO» y «to-do:» como marca sí cuentan", not missed, missed)
+
+
+def check_table_cuts(t):
+    seccion("El corte no cae en medio de una tabla")
+    ordenar = importlib.import_module("ordenar")
+    table = "| Planta | Riego |\n|---|---|\n" + "".join(f"| planta {k} | " + "palabra " * 12 + "|\n" for k in range(400))
+
+    def cut(text):
+        lines = ordenar.renglones_de(text)
+        found = ordenar.elegir_corte(lines, ordenar.piezas_de(lines), 25000, 40000, 2500)
+        return found and ordenar.pelado(lines[found["corte"]])
+
+    probar("una tabla larga no se corta entre dos filas: sin otro lugar no la parte, y con un título después corta ahí",
+           cut("# T\n\n" + table) is None and cut("# T\n\n" + table + "\n## Cola\n\n" + "palabra " * 500 + "\n")
+           == "## Cola", (cut("# T\n\n" + table), cut("# T\n\n" + table + "\n## Cola\n\n" + "palabra " * 500 + "\n")))
+
+
+def check_one_line_per_note(t):
+    seccion("El índice se queda con un renglón por nota")
+    ordenar = importlib.import_module("ordenar")
+    index = ("# Memoria\r\n\r\n- [Guía](guia.md) — suelo y riego (RETOMAR ACÁ)\r\n  y la poda del invierno.\r\n"
+             "- Jefes: [perro](perro.md); [de a uno](jefes.md)\r\n- [Sola, parte 2](sola-parte-2.md) — sigue de sola\r\n"
+             "- [Otra](otra.md) — otra cosa\r\n")
+    steps = (("guia.md", "guia-parte-2.md", 2), ("guia-parte-2.md", "guia-parte-3.md", 3),
+             ("jefes.md", "jefes-parte-2.md", 2), ("jefes-parte-2.md", "jefes-parte-3.md", 3),
+             ("sola-parte-2.md", "sola-parte-3.md", 3), ("sola-parte-3.md", "sola-parte-4.md", 4))
+    text = index
+    for source, destination, number in steps:
+        text = ordenar.cambio_de_indice(text, source, destination, "T", "g", number, True)[0] or text
+    before, after = index.split("\r\n"), text.split("\r\n")
+    probar("seis partes nuevas no suman ni un renglón: cada una entra como enlace corto en el renglón de su nota (aunque "
+           "siga en el de abajo, comparta renglón con otras o solo figure una parte), y los demás no cambian",
+           len(after) == len(before) and after[2] == before[2] and after[7] == ""
+           and after[3] == "  y la poda del invierno. partes [2](guia-parte-2.md), [3](guia-parte-3.md)"
+           and after[4] == before[4] + "; partes de jefes [2](jefes-parte-2.md), [3](jefes-parte-3.md)"
+           and after[5] == before[5] + "; partes [3](sola-parte-3.md), [4](sola-parte-4.md)"
+           and after[6] == before[6], after)
+    ordered = ordenar.cambio_de_indice("- [G](g.md) — x; partes [2](g-parte-2.md), [3](g-parte-3.md)\n",
+                                       "g-parte-2.md", "g-parte-4.md", "T", "g", 4, True)[0]
+    probar("si vuelve a partirse una parte del medio, la nueva se enlaza a continuación de ella: el renglón queda en el "
+           "orden de lectura", ordered == "- [G](g.md) — x; partes [2](g-parte-2.md), [4](g-parte-4.md), "
+           "[3](g-parte-3.md)\n", ordered)
+    def split(line, source="a.md", destination="a-parte-2.md", number=2):
+        return ordenar.cambio_de_indice(line, source, destination, "T", "g", number, True)[0]
+
+    grouped = split("- [A](a.md) — x; y; [B](b.md) — z\n")
+    probar("en un renglón que junta varias notas, las partes quedan en el tramo de la suya y no pegadas a la otra",
+           grouped == "- [A](a.md) — x; y; partes [2](a-parte-2.md); [B](b.md) — z\n"
+           and split(grouped, "a-parte-2.md", "a-parte-3.md", 3)
+           == "- [A](a.md) — x; y; partes [2](a-parte-2.md), [3](a-parte-3.md); [B](b.md) — z\n"
+           and split("- [A](a.md), [B](b.md)\n") == "- [A](a.md) (partes [2](a-parte-2.md)), [B](b.md)\n",
+           (grouped, split("- [A](a.md), [B](b.md)\n")))
+    row = split("| [A](a.md) | cosas; más |\n")
+    probar("si el índice es una tabla, las partes entran dentro de la celda de la nota",
+           row == "| [A](a.md); partes [2](a-parte-2.md) | cosas; más |\n"
+           and split(row, "a-parte-2.md", "a-parte-3.md", 3)
+           == "| [A](a.md); partes [2](a-parte-2.md), [3](a-parte-3.md) | cosas; más |\n", row)
+    folders = "- [Otro](v/a.md) — x\n- [A](a.md) — y\n"
+    mine = split(folders)
+    theirs = split(folders, "v/a.md", "v/a-parte-2.md")
+    probar("dos notas que se llaman igual en carpetas distintas no se cruzan: se compara la ruta, no solo el nombre",
+           mine == "- [Otro](v/a.md) — x\n- [A](a.md) — y; partes [2](a-parte-2.md)\n"
+           and theirs == "- [Otro](v/a.md) — x; partes [2](v/a-parte-2.md)\n- [A](a.md) — y\n"
+           and split("- [Otro](v/a.md) — x\n") is None, (mine, theirs))
+    nested = t / "nested-index"
+    (nested / "v").mkdir(parents=True)
+    (nested / "v" / "a.md").write_text("# A\n\nPara qué.\n\n## B\n\nUno.\n\n## C\n\nDos.\n", encoding="utf-8",
+                                       newline="\n")
+    (nested / "MEMORY.md").write_text("- [A](v/a.md) — y\n", encoding="utf-8", newline="\n")
+    plan = ordenar.planear(nested / "v" / "a.md", "", memoria=True, indice=nested / "MEMORY.md", corte=8)[0]
+    written = ordenar.indice_para(plan)[1]
+    probar("al partir una nota de una subcarpeta, el índice recibe el enlace con su carpeta",
+           written == "- [A](v/a.md) — y; partes [2](v/a-parte-2.md)\n".encode("utf-8"), written)
+    probar("no repite una parte que ya está, ni inventa un renglón para una nota que el índice no lista",
+           ordenar.cambio_de_indice(text, "guia.md", "guia-parte-3.md", "T", "g", 3, True)[0] is None
+           and ordenar.cambio_de_indice(text, "nada.md", "nada-parte-2.md", "T", "g", 2, True)[0] is None)
+
+
+def check_two_writers(t):
+    seccion("Dos procesos escribiendo en la memoria a la vez")
+    ordenar = importlib.import_module("ordenar")
+    dormir = importlib.import_module("dormir")
+    folder = t / "two-writers"
+    folder.mkdir()
+    note, index = folder / "x.md", folder / "MEMORY.md"
+
+    def reset():
+        for path in folder.glob("*.md"):
+            path.unlink()
+        note.write_text("# X\n\nPara qué.\n\n## A\n\nUno.\n\n## B\n\nDos.\n", encoding="utf-8", newline="\n")
+        index.write_text("# Memoria\n\n- [X](x.md) — cosas\n", encoding="utf-8", newline="\n")
+
+    def plan():
+        return ordenar.planear(note, "", memoria=True, indice=index, titulo_nota="X", corte=8)[0]
+
+    def lines():
+        return sorted(r for p in folder.glob("x*.md") for r in p.read_text(encoding="utf-8").split("\n") if r.strip())
+
+    def index_is_sound():
+        names = [m.group(1) for m in ordenar.RE_ENLACE.finditer(index.read_text(encoding="utf-8"))]
+        return len(names) == len(set(names)) and all((folder / n).is_file() for n in names)
+
+    reset()
+    original = lines()
+    first, second = plan(), plan()
+    real = ordenar.escribir_atomico
+    second_result = []
+    waiting = ordenar.LOCK_WAIT
+    threads = []
+
+    def interleaved(path, content):
+        real(path, content)
+        if Path(path).name == "x-parte-2.md" and not threads:
+            threads.append(threading.Thread(target=lambda: second_result.append(ordenar.aplicar(second, str(folder)))))
+            threads[0].start()
+            time.sleep(0.3)
+
+    ordenar.escribir_atomico = interleaved
+    try:
+        _, _, error = ordenar.aplicar(first, str(folder))
+        threads[0].join(30)
+    finally:
+        ordenar.escribir_atomico = real
+    probar("la segunda partición de la misma nota, lanzada en el medio de la primera, espera su turno y no toca nada: la "
+           "primera queda entera, el índice no enlaza partes que no existen y cada renglón está una vez",
+           error is None and second_result and second_result[0][2] and (folder / "x-parte-2.md").is_file()
+           and index_is_sound() and [r for r in original if lines().count(r) != 1] == [], (error, second_result, lines()))
+    reset()
+    original = lines()
+    held = plan()
+    lock = importlib.import_module("archivos").tomar_candado(str(folder / ordenar.LOCK_FILE))
+    ordenar.LOCK_WAIT = 0.1
+    try:
+        _, _, busy = ordenar.aplicar(held, str(folder))
+    finally:
+        ordenar.LOCK_WAIT = waiting
+        importlib.import_module("archivos").soltar_candado(lock)
+    probar("con el candado tomado por otro proceso no escribe nada y lo dice",
+           busy and "otro proceso" in busy and lines() == original and not (folder / "x-parte-2.md").exists(), busy)
+    for victim, label in (("x-parte-2.md", "la nota que se parte"), ("x.md", "la nota recién recortada")):
+        reset()
+        original = lines()
+        planned = plan()
+
+        def edit_between(path, content, victim=victim):
+            real(path, content)
+            if victim == "x-parte-2.md" and Path(path).name == victim:
+                with open(note, "a", encoding="utf-8", newline="\n") as f:
+                    f.write("Lo agregó un chat.\n")
+            if victim == "x.md" and Path(path).name == victim:
+                with open(note, "a", encoding="utf-8", newline="\n") as f:
+                    f.write("Lo agregó un chat.\n")
+                with open(index, "a", encoding="utf-8", newline="\n") as f:
+                    f.write("- [Y](y.md)\n")
+
+        ordenar.escribir_atomico = edit_between
+        try:
+            _, _, error = ordenar.aplicar(planned, str(folder))
+        finally:
+            ordenar.escribir_atomico = real
+        kept = lines()
+        probar(f"una edición de un chat sobre {label} en medio del cambio no se pisa, y no se pierde ningún renglón",
+               error and "Lo agregó un chat." in kept and not [r for r in original if r not in kept], (error, kept))
+    reset()
+    planned = plan()
+    real_remove = ordenar.os.remove
+
+    def fail_on_source(path, content):
+        if Path(path).name == "x.md":
+            raise PermissionError("x.md tomado")
+        real(path, content)
+
+    def stuck(path):
+        if str(path).endswith("x-parte-2.md"):
+            raise PermissionError("parte tomada")
+        real_remove(path)
+
+    ordenar.escribir_atomico, ordenar.os.remove = fail_on_source, stuck
+    try:
+        saved, _, error = ordenar.aplicar(planned, str(folder))
+    finally:
+        ordenar.escribir_atomico, ordenar.os.remove = real, real_remove
+    probar("si tampoco puede deshacer, no dice que no tocó nada: nombra lo que quedó y dónde está la copia",
+           not saved and "no pude deshacer x-parte-2.md" in error and "respaldos" in error and "no toco nada" not in error
+           and (folder / "x-parte-2.md").exists(), error)
+    reset()
+    original = lines()
+    planned = plan()
+    real_backup = ordenar.respaldar
+    ordenar.respaldar = lambda *a, **k: (_ for _ in ()).throw(PermissionError("disco lleno"))
+    try:
+        _, _, error = ordenar.aplicar(planned, str(folder))
+    except OSError as raised:
+        error = f"reventó: {raised}"
+    finally:
+        ordenar.respaldar = real_backup
+    probar("si no puede hacer la copia de respaldo, no revienta ni toca nada",
+           error and "copia de respaldo" in error and lines() == original, error)
+    place = t / "two-wakes"
+    (place / "en-vivo").mkdir(parents=True)
+    launched = []
+    launcher = dormir.problemas.lanzar_de_fondo
+    check = dormir.hace_falta
+    barrier = threading.Barrier(2)
+    calls = threading.local()
+
+    def both_look_first(folder_, now):
+        answer = check(folder_, now)
+        if not getattr(calls, "seen", False):
+            calls.seen = True
+            barrier.wait(10)
+        return answer
+
+    dormir.problemas.lanzar_de_fondo = launched.append
+    dormir.hace_falta = both_look_first
+    try:
+        wakes = [threading.Thread(target=dormir.despertar, args=(str(place), "programa.py", time.time()))
+                 for _ in range(2)]
+        for wake in wakes:
+            wake.start()
+        for wake in wakes:
+            wake.join(30)
+    finally:
+        dormir.problemas.lanzar_de_fondo = launcher
+        dormir.hace_falta = check
+    probar("dos pedidos en el mismo instante largan una sola pasada", len(launched) == 1, launched)
+    held = importlib.import_module("archivos").tomar_candado(dormir.ruta(nucleo.DATOS, dormir.RUN_LOCK))
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            code = dormir.main_dormir()
+    finally:
+        importlib.import_module("archivos").soltar_candado(held)
+    probar("con una pasada ya corriendo, --dormir no arranca otra (no gasta dos veces)",
+           code == 1 and "otra pasada" in buffer.getvalue(), buffer.getvalue())
+
+
 def revisar_partir_siempre(t):
     seccion("Partir sola aunque no se sepa qué es lo viejo (entradas de estos días y «parte 2»)")
     import datetime
@@ -491,9 +771,11 @@ def revisar_partir_siempre(t):
            and "## Riego" not in quedo and "## Suelo" in quedo
            and not [r for r in original if r not in con_texto(guia) + con_texto(parte)], quedo[-200:])
     listado = indice.read_text(encoding="utf-8").split("\n")
-    probar("el índice gana un renglón para la parte 2, debajo de los de esa nota y sin mezclarla con sus historias de archivo",
-           listado[4] == "- [Guía del vivero, parte 2](guia-parte-2.md) — sigue de guia: «Riego» y lo que sigue"
-           and listado[3].endswith("[2](guia-historia-2.md) 2026") and listado[5].startswith("- [Otra]"), listado)
+    probar("la parte 2 no suma un renglón al índice: se enlaza en el renglón de la nota, sin mezclarla con sus historias "
+           "de archivo y sin tocar los demás",
+           len(listado) == 6 and listado[2] == "- [Guía del vivero (VIGENTE)](guia.md) — suelo, riego y poda; partes "
+           "[2](guia-parte-2.md)" and listado[3].endswith("[2](guia-historia-2.md) 2026")
+           and listado[4] == "- [Otra](otra.md) — otra cosa", listado)
     plan, error = ordenar.planear(parte, "", memoria=True, indice=indice, titulo_nota="Guía del vivero, parte 2",
                                   corte=renglon_de(parte, "### Goteo"))
     falla = ordenar.aplicar(plan, str(carpeta))[2] if plan else error
@@ -501,11 +783,11 @@ def revisar_partir_siempre(t):
     se_fue = tercera.read_text(encoding="utf-8") if tercera.exists() else ""
     listado = indice.read_text(encoding="utf-8").split("\n")
     probar("si una parte vuelve a llenarse, lo que sale va a «…-parte-3» (no a «…-parte-2-parte-2»), que dice de qué "
-           "sección viene lo primero, y su renglón del índice queda debajo del de la parte 2",
+           "sección viene lo primero, y en el índice se suma al mismo renglón",
            not falla and "# Guía del vivero, parte 3\n" in se_fue
            and "Sigue de [[guia-parte-2]]; lo primero es de la sección «Riego»." in se_fue
-           and listado[5].startswith("- [Guía del vivero, parte 3](guia-parte-3.md) — sigue de guia-parte-2: «Goteo»")
-           and listado[6].startswith("- [Otra]")
+           and len(listado) == 6 and listado[2].endswith("; partes [2](guia-parte-2.md), [3](guia-parte-3.md)")
+           and listado[4].startswith("- [Otra]")
            and not [r for r in original if r not in con_texto(guia) + con_texto(parte) + con_texto(tercera)],
            (falla, se_fue[:300], listado))
     cruzado = ("# Memoria\n\n- [Lanzador](lanzador.md) — la 0.8 se cuenta en [guia](guia.md)\n"
@@ -622,11 +904,13 @@ def revisar_partir_siempre(t):
     historia = memoria / "frescas-historia-1.md"
     se_fue = historia.read_text(encoding="utf-8") if historia.exists() else ""
     quedo = frescas.read_text(encoding="utf-8")
-    probar("cuando lo viejo no alcanza para aliviar la nota, la pasada se lleva también las entradas más viejas de estos "
-           "días a la nota de historia, y deja las últimas",
-           codigo == 0 and "Partió sola frescas.md" in salida and "pasaron a frescas-historia-1.md" in salida
-           and "paso 40.0\n" in se_fue and "paso 2.3\n" in se_fue and "paso 1.0\n" in se_fue
-           and all(f"paso 0.{k}\n" in quedo for k in range(4)) and "paso 2.0\n" not in quedo
+    rest = memoria / "frescas-parte-2.md"
+    rest_text = rest.read_text(encoding="utf-8") if rest.exists() else ""
+    probar("cuando lo viejo no alcanza para aliviar la nota, las entradas de estos días no van a la historia (archivo): "
+           "la nota se corta en partes, que siguen vigentes",
+           codigo == 0 and "Partió sola frescas.md" in salida and "frescas-parte-2.md" in salida
+           and not any(f"paso {d}.{k}\n" in se_fue for d in (2, 1, 0) for k in range(4))
+           and all(sum(f"paso {d}.{k}\n" in x for x in (quedo, rest_text)) == 1 for d in (2, 1, 0) for k in range(4))
            and len(quedo.encode()) < 30000, (salida[-600:], len(quedo)))
     probar("la que se estaba editando no la toca todavía y dice que vuelve a probar en media hora, sin mandar a nadie a "
            "partirla a mano; la que es un solo bloque sí queda para partir a mano, con el porqué",
@@ -661,11 +945,12 @@ def revisar_partir_siempre(t):
            codigo == 0 and "Partió sola sinfechas.md" in salida and 20000 < len(quedo.encode()) < 30000
            and en_parte and en_parte == list(range(en_parte[0], 12))
            and [k for k in range(12) if f"## Planta {k}\n" in quedo] == list(range(en_parte[0]))
-           and not [r for r in todos if r not in renglones()] and len(agregados) < 12,
+           and not lost_lines(todos, renglones()) and len(agregados) < 12,
            (salida[-400:], len(quedo), en_parte, agregados))
     probar("esa parte 2 nace como nota común (no archivo), queda en el índice y ya no hay nada esperando para reintentar",
            nucleo.dato(cabeza, "description").startswith("Parte 2 de «Cuidados» (sigue de sinfechas): «Planta ")
-           and "](sinfechas-parte-2.md) — sigue de sinfechas: «Planta " in (memoria / "MEMORY.md").read_text(encoding="utf-8")
+           and "- [Cuidados](sinfechas.md) — una sección por planta; partes [2](sinfechas-parte-2.md)\n"
+           in (memoria / "MEMORY.md").read_text(encoding="utf-8")
            and not dormir.falta_partir(str(mundo), time.time() + 1801), cabeza)
     aviso = dormir.aviso_partidas(str(mundo), "chat0001") or ""
     registro = mundo / "respaldos" / "partidas.log"
@@ -674,20 +959,382 @@ def revisar_partir_siempre(t):
     _, salud = cerebro_en(mundo, "--salud", "--todo")
     probar("cada partición queda escrita en un registro (fecha, nota, qué pasó a dónde y la copia), --por-partir muestra lo "
            "último, y a cada chat le avisa de las dos",
-           len(anotado) == 2 and "frescas.md" in anotado[0] and "pasaron a frescas-historia-1.md" in anotado[0]
+           len(anotado) == 2 and "frescas.md" in anotado[0] and "pasó a frescas-parte-2.md, que no es archivo" in anotado[0]
            and "sinfechas.md" in anotado[1] and "pasó a sinfechas-parte-2.md, que no es archivo" in anotado[1]
            and all("copia de antes en " in r and re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d  ", r) for r in anotado)
            and "Lo último que partió sola" in que_haria and "sinfechas-parte-2.md" in que_haria
-           and "frescas-historia-1.md" in aviso and "sinfechas-parte-2.md" in aviso and "releela" in aviso,
+           and "frescas-parte-2.md" in aviso and "sinfechas-parte-2.md" in aviso and "releela" in aviso,
            (anotado, que_haria[-400:], aviso))
     probar("de la casi llena que la pasada no pudo partir, el médico no promete que se parte sola: dice por qué no y cómo "
            "partirla a mano; y no se queja de las notas nuevas",
            "no la pudo partir sola: no tiene ni un renglón suelto" in del_renglon(salud, "bloque.md:1")
            and '--partir "bloque.md"' in del_renglon(salud, "bloque.md:1")
            and "--partir-llenas lo hace ahora" not in del_renglon(salud, "bloque.md:1")
-           and "sinfechas-parte-2.md" not in salud and "frescas-historia-1.md" not in salud, salud[-900:])
+           and not any("-parte-2.md" in x for x in salud.split("\n") if not x.startswith("INFO")), salud[-900:])
     partidas = {p.name: p.read_bytes() for p in memoria.glob("*.md")}
     codigo, salida = cerebro_en(mundo, "--partir-llenas")
     probar("volver a correrla no parte nada más: lo que ya quedó por debajo del tope no se toca",
            codigo == 0 and {p.name: p.read_bytes() for p in memoria.glob("*.md")} == partidas
            and len(registro.read_text(encoding="utf-8").splitlines()) == 2, salida[-300:])
+
+
+def check_more_pending_words(t):
+    seccion("Más maneras de decir que algo sigue abierto")
+    ordenar = importlib.import_module("ordenar")
+    opened = ["no probado", "quedó no probada en el juego", "sin compilar", "sin commitear", "por verificar",
+              "por revisar", "por subir", "por aplicar", "por arreglar", "todavía no anda", "aún no se hizo",
+              "queda probarlo", "quedan publicarlas", "quedó a medias", "no falta nada más que probarlo",
+              "TODO el armario del loader", "TODO la prueba en el VPS"]
+    missed = [x for x in opened if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("«no probado», «sin compilar», «por subir», «todavía no», «queda probarlo», «a medias» y «no falta nada más "
+           "que…» cuentan como pendiente y no se archivan", not missed, missed)
+    settled = ["no falta nada"]
+    wrong = [x for x in settled if ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("«no falta nada» no frena el archivado", not wrong,
+           wrong)
+
+
+def check_history_order(t):
+    seccion("Primero se archiva el tramo más viejo que alcance")
+    import datetime
+    ordenar = importlib.import_module("ordenar")
+    today = datetime.date(2026, 10, 10)
+    text = "# Registro\n\n" + "".join(
+        f"## {(today - datetime.timedelta(days=d)).isoformat()} — paso {d}\n\n- "
+        + ("PENDIENTE " if d == 14 else "") + "palabra " * 120 + "\n\n" for d in range(19, -1, -1))
+    pieces = ordenar.piezas_de(ordenar.renglones_de(text))
+    size = len(text.encode("utf-8"))
+
+    def first_day(**options):
+        return (today - ordenar.elegir_viejas(pieces, size, size - 3000, today, 3, **options)["primera"]).days
+
+    def heaviest(**options):
+        return (today - ordenar.elegir_viejas(pieces, size, 1, today, 3, **options)["ultima"]).days
+
+    probar("con algo pendiente en el medio, si el tramo más viejo alcanza para dejarla holgada se archiva ese, así cada "
+           "historia crece en orden de fechas (antes iba el que más pesaba, que podía ser el más nuevo)",
+           first_day(enough=size - 3000) == 19, first_day(enough=size - 3000))
+    probar("si ninguno alcanza, sigue yendo el que más alivia", heaviest(enough=1) == 4, heaviest(enough=1))
+
+
+def check_stuck_rename(t):
+    seccion("Un cambio de nombre que no se puede deshacer")
+    ordenar = importlib.import_module("ordenar")
+    folder = t / "stuck-rename"
+    folder.mkdir()
+    old, new = folder / "vieja.md", folder / "nueva.md"
+    old.write_bytes(b"# V\n")
+    plan = {"ruta": old, "nueva": new, "datos": [],
+            "cambios": [{"ruta": old, "antes": b"# V\n", "despues": b"# N\n", "propio": True}]}
+    real_remove, real_undo = ordenar.os.remove, ordenar.undo
+
+    def taken(path):
+        raise PermissionError("tomada")
+
+    ordenar.os.remove, ordenar.undo = taken, lambda written: "otro lo cambió mientras tanto"
+    try:
+        _, error = ordenar.aplicar_nombre(plan, str(folder))
+    finally:
+        ordenar.os.remove, ordenar.undo = real_remove, real_undo
+    probar("si deshacer se detiene, el mensaje dice que ahora hay dos notas y cómo se llaman",
+           bool(error) and "dos notas, vieja.md y nueva.md" in error and old.exists() and new.exists(), error)
+
+
+def check_spaced_part_link(t):
+    seccion("Una parte en una carpeta con espacios")
+    ordenar = importlib.import_module("ordenar")
+
+    def split(text, source, destination, number):
+        return ordenar.cambio_de_indice(text, f"mi carpeta/{source}", f"mi carpeta/{destination}", "T", "g", number, True)[0]
+
+    first = split("- [G](<mi carpeta/g.md>) — riego\n", "g.md", "g-parte-2.md", 2)
+    second = split(first or "", "g-parte-2.md", "g-parte-3.md", 3)
+    probar("el enlace de cada parte sale entre <> y se vuelve a reconocer en la partición siguiente (antes salía sin "
+           "ellos y el enlace quedaba cortado en el espacio)",
+           first == "- [G](<mi carpeta/g.md>) — riego; partes [2](<mi carpeta/g-parte-2.md>)\n"
+           and second == first.rstrip() + ", [3](<mi carpeta/g-parte-3.md>)\n"
+           and split(second or "", "g.md", "g-parte-3.md", 3) is None, (first, second))
+
+
+def check_reload_only_when_needed(t):
+    seccion("La pasada solo vuelve a leer las notas si hace falta")
+    ordenar = importlib.import_module("ordenar")
+    folder = t / "reload"
+    folder.mkdir()
+    source, part = folder / "a.md", folder / "a-parte-2.md"
+    saved = ordenar.casi_llenas, ordenar.plan_sola, ordenar.aplicar, ordenar.anotar
+    counts = []
+    try:
+        for size in (100, 80000):
+            source.write_bytes(b"x\n")
+            part.write_bytes(b"x" * size)
+            os.utime(source, (time.time() - 3600,) * 2)
+            node = {"ruta": str(source)}
+            plan = {"ruta": source, "destino": part, "antes_fuente": b"x\n", "bytes_fuente": b"x\n",
+                    "bytes_destino": b"x" * size}
+            ordenar.casi_llenas = lambda brain, level: [(node, 1.0)] if brain else []
+            ordenar.plan_sola = lambda *a: (plan, {}, None)
+            ordenar.aplicar = lambda *a: (folder, "", None)
+            ordenar.anotar = lambda *a: None
+            reloads = []
+            ordenar.partir_solas(True, str(folder), {"desde": 85}, recargar=lambda: reloads.append(1))
+            counts.append(len(reloads))
+    finally:
+        ordenar.casi_llenas, ordenar.plan_sola, ordenar.aplicar, ordenar.anotar = saved
+    probar("si lo que escribió quedó holgado no vuelve a cargar todas las notas (antes cargaba las miles otra vez para "
+           "no encontrar nada); si algo sigue lleno, sí", counts == [0, 1], counts)
+
+
+def check_qualified_settled(t):
+    seccion("Un «no queda nada» con condición sigue pendiente")
+    ordenar = importlib.import_module("ordenar")
+    lines = ["Pendiente: nada más que probarlo", "Pendientes: ninguno salvo publicar",
+             "No queda nada por probar salvo el loader", "No hay nada por publicar hasta que compile",
+             "Sin nada por publicar todavía", "No falta nada, pero hay que probarlo",
+             "Pendientes: ninguno excepto subirlo", "nada por revisar, menos el índice",
+             "Pendiente: nada, solo probarlo", "Pendientes: nada, a excepción de la web",
+             "Pendientes: ninguno fuera de publicar", "Pendientes: ninguno aparte de publicar",
+             "Pendientes: ninguno, aunque no lo probé", "Pendientes: ninguno (solo probar en el VPS)",
+             "Salvo el loader, no queda nada por probar", "Pero no queda nada por probar en la web",
+             "Ya no espera al árabe, ahora al dueño", "No falta nada, solo publicarlo",
+             "No queda nada pendiente, solo publicar", "No falta nada sino probar",
+             "Excepto publicar, no queda nada pendiente", "Menos la web, no falta nada",
+             "Sin pendientes de código; en el juego no se probó", "Casi sin pendientes",
+             "No queda pendiente la web, sí el juego", "Ya no falta mucho", "Nothing pending except publishing",
+             "No falta nada,", "Pendientes: ninguno.", "Pendientes: ninguno. Por confirmar en el juego."]
+    missed = [x for x in lines if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("una negación no resuelve nada si en la oración sigue algo o hay un «salvo», «solo», «aunque», «casi» o "
+           "parecido (antes esas entradas se podían archivar)", not missed, missed)
+    done = ["No queda nada pendiente.", "Sin pendientes.", "No falta nada.",
+            "Solo se publicó. No falta nada.", "- (sin pendientes)", "| Sin pendientes |"]
+    wrong = [x for x in done if ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("la negación que cierra su oración sí da por resuelto", not wrong, wrong)
+
+
+def check_except_forms(t):
+    seccion("«Salvo probarlo», «resta probar» y «no se probó»")
+    ordenar = importlib.import_module("ordenar")
+    lines = ["Listo, salvo probarlo", "Listo salvo la prueba en el juego", "Hecho, resta probar", "No se probó",
+             "Todo bien, excepto publicarlo", "Restan dos cosas por confirmar", "No lo probé"]
+    missed = [x for x in lines if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("cuentan como pendiente y no se archivan", not missed, missed)
+    other = "Salvo un detalle de color, quedó igual"
+    probar("un «salvo» sin nada que probar o publicar detrás no frena", not ordenar.piezas_de([f"- {other}\n"])[0]["open"])
+
+
+PENDING_FRAGMENTS = (
+    "pendiente", "pendientes", "Pendientes:", "falta", "faltan", "espera", "esperando", "retomar", "en curso", "pending",
+    "waiting", "in progress", "untested", "not tested", "sin probar", "sin publicar", "sin compilar", "por hacer",
+    "por probar", "por publicar", "por confirmar", "[ ]", "to-do:", "TODO", "TODO:", "[TODO]", "no probado",
+    "todavía no", "a medias", "queda", "quedan", "probar", "publicar", "resta", "needs testing", "no lo compilé")
+SETTLED_FRAGMENTS = (
+    "sin pendientes", "no falta nada", "ya no falta", "ya no faltan", "no queda nada pendiente", "no quedan pendientes",
+    "no hay nada pendiente", "nada por hacer", "ningún pendiente", "cero pendientes", "no hace falta", "ya no hace falta",
+    "nothing pending", "none is pending", "no longer pending", "tiempo de espera", "lista de espera", "sala de espera",
+    "Pendientes: ninguno.", "pendiente: nada", "TODO en master", "- TODO el equipo", "nada a medias", "nada por probar",
+    "ya no espera", "ya no se espera", "ya no hace falta nada")
+OTHER_FRAGMENTS = (
+    "nada", "ninguno", "no", "ya", "sin", "salvo", "excepto", "menos", "fuera del", "aparte de", "aunque", "pero", "solo",
+    "sólo", "sino", "casi", "sí", "si", "ahora", "mucho", "aún", "hasta que", "except", "but", "only", "cuando",
+    "después de", "hay que", "el resto", "listo", "quedó", "el loader", "en el juego", "p. ej.", "más que", "lo demás",
+    "se", "probó", "hecho", "done", "el", "de", "la web")
+LINE_STARTS = ("", "", "", "- ", "- ", "* ", "1. ", "## ", "### ", "> ", "| ", "- [ ] ", "- [x] ", "  ", "```")
+JOINTS = (" ", " ", " ", ", ", ". ", "; ", ": ", " (", ") ", "", " — ", "\n", "\n\n", "! ", "? ", "... ")
+LINE_ENDS = ("", "", ".", ".", "!", "?", "…", ",", ":", ")", ".)", "**", " |")
+
+
+def random_entry(rng):
+    pools = (SETTLED_FRAGMENTS,) if rng.random() < 0.5 else (PENDING_FRAGMENTS, SETTLED_FRAGMENTS, OTHER_FRAGMENTS)
+    lines = []
+    for _ in range(rng.choice((1, 1, 1, 2, 3))):
+        text = rng.choice(LINE_STARTS)
+        for k in range(rng.choice((1, 1, 2, 2, 3, 5))):
+            pool = pools[0] if len(pools) == 1 and rng.random() < 0.85 else rng.choice(
+                (PENDING_FRAGMENTS, SETTLED_FRAGMENTS, OTHER_FRAGMENTS))
+            text += (rng.choice(JOINTS) if k else "") + rng.choice(pool)
+        text += rng.choice(LINE_ENDS)
+        change = rng.random()
+        if change < 0.08:
+            text = text.upper()
+        elif change < 0.2:
+            text = text[:1].upper() + text[1:]
+        if rng.random() < 0.1:
+            text = text.translate(str.maketrans("áéíóúÁÉÍÓÚ", "aeiouAEIOU"))
+        lines.append(text + ("\r\n" if rng.random() < 0.05 else "\n"))
+    return "".join(lines)
+
+
+def check_never_more_settled(t):
+    seccion("Lo que la versión de referencia tenía pendiente sigue pendiente")
+    import random
+    ordenar = importlib.import_module("ordenar")
+    reference = importlib.import_module("humo.reference_pending")
+    rng = random.Random(20261225)
+    entries, settled, violations = 20000, 0, []
+    started = time.perf_counter()
+    for _ in range(entries):
+        lines = ordenar.renglones_de(random_entry(rng))
+        for piece in ordenar.piezas_de(lines):
+            block = lines[piece["desde"]:piece["hasta"]]
+            if not piece["open"]:
+                settled += 1
+                if any(map(reference.is_pending, block)):
+                    violations.append(block)
+            title = piece["titulo"]
+            if reference.is_pending(title) and not ordenar.is_pending(title):
+                violations.append([title])
+    elapsed = time.perf_counter() - started
+    probar(f"{entries} entradas al azar, {settled} dadas por resueltas: ninguna que la referencia tuviera pendiente "
+           f"({len(violations)} violaciones, {elapsed:.1f} s)",
+           not violations and settled > 1000 and elapsed < 10, violations[:5])
+
+
+def check_long_line_speed(t):
+    seccion("Un renglón enorme se decide enseguida")
+    ordenar = importlib.import_module("ordenar")
+    times = []
+    for unit in ("sin pendientes. ", "sin pendientes ", "no falta nada. ", "tiempo de espera "):
+        line = unit * (200_000 // len(unit) + 1)
+        started = time.perf_counter()
+        ordenar.is_pending(line)
+        times.append(round(time.perf_counter() - started, 3))
+    probar("200 KB de «sin pendientes» con y sin puntos tardan menos de 0,5 s cada uno", max(times) < 0.5, times)
+
+
+def check_stricter_words_and_split_sentences(t):
+    seccion("Más reservas y oraciones partidas en dos renglones")
+    ordenar = importlib.import_module("ordenar")
+    lines = [f"{x}, no falta nada." for x in ("Fuera del loader", "Aparte del loader", "A excepción del loader",
+                                              "Exceptuando la web", "Quitando la web", "Descontando la web", "Si compila",
+                                              "Cuando compile", "Una vez instalado", "Después de instalar",
+                                              "Hay que mirarlo", "La meta", "El objetivo", "No está instalado",
+                                              "No quedó bien", "Lo demás", "El resto", "Por ahora", "De momento")]
+    lines += ["por confirmar", "por instalar", "por compilar", "por commitear", "por mirar", "queda por ver", "resta verlo",
+              "quedan pruebas", "nunca se probó", "no está compilado", "no lo compilé", "needs testing"]
+    missed = [x for x in lines if not ordenar.piezas_de([f"- {x}\n"])[0]["open"]]
+    probar("las reservas y formas nuevas dejan la entrada pendiente", not missed, missed)
+    split = [["- Sin pendientes\n", "  en el código.\n"], ["- Probé el loader y\n", "  no falta nada.\n"]]
+    missed = [x for x in split if not ordenar.piezas_de(x)[0]["open"]]
+    probar("una negación con la oración partida en dos renglones no resuelve", not missed, missed)
+    whole = [["- Se publicó.\n", "  No falta nada.\n"], ["- No falta nada.\n", "\n"], ["## Riego\n", "Sin pendientes.\n"],
+             ["- **Sin pendientes.**\n", "  Se publicó.\n"]]
+    wrong = [x for x in whole if ordenar.piezas_de(x)[0]["open"]]
+    probar("con las oraciones enteras sigue resolviendo", not wrong, wrong)
+
+
+def check_spaced_round_trip(t):
+    seccion("Archivar una nota con espacios en el nombre, ida y vuelta")
+    ordenar = importlib.import_module("ordenar")
+    folder = t / "carpeta con espacios"
+    folder.mkdir()
+    note, index = folder / "mi nota.md", folder / "MEMORY.md"
+    note.write_text("# Mi nota\n\n" + "".join(f"## Entrada {k}\n\n" + "palabra " * 40 + "\n\n" for k in range(8)),
+                    encoding="utf-8", newline="\n")
+    index.write_text("# Memoria\n\n- [Mi nota](<mi nota.md>) — el riego\n", encoding="utf-8", newline="\n")
+    errors = []
+    for number in (1, 2):
+        plan, error = ordenar.planear(note, "3", indice=index, titulo_nota="Mi nota", gancho=f"tanda {number}")
+        errors.append(error or ordenar.aplicar(plan, str(t / "datos con espacios"))[2])
+    broken, count = [], 0
+    for path in folder.glob("*.md"):
+        text = path.read_text(encoding="utf-8")
+        found = [m.group(1) for m in ordenar.RE_ENLACE.finditer(text)]
+        count += len(found)
+        if len(found) != text.count("](") or not all((folder / x).is_file() for x in found):
+            broken.append((path.name, text[:300]))
+    written = index.read_text(encoding="utf-8")
+    probar("el índice y las notas quedan con enlaces que ordenar reconoce y que llevan a un archivo que existe",
+           not any(errors) and not broken and count >= 6 and written.count("historia-") >= 2, (errors, broken, written))
+    loose = "".join(f"- [Mi nota, historia {k} (archivo)](<mi nota-historia-{k}.md>) — tanda {k}\n" for k in (1, 2))
+    joined = ordenar.juntar_historias(loose)[0]
+    probar("juntar historias deja cada enlace entre <>",
+           joined.count("](<mi nota-historia-") == 2 and len(joined.strip().split("\n")) == 1, joined)
+
+
+SLOW_LINK_UNITS = ("[a](<x.md ", "[a](<x ", "[a](<./ ", "[a](< ", "[a](", "](<", "<", "[", "[a](x.md ", "[a](x.md", "x.md", ".md")
+
+
+def check_link_patterns_speed(t):
+    seccion("Los enlaces sin cerrar no traban a nadie")
+    ordenar = importlib.import_module("ordenar")
+    medico_mod = importlib.import_module("medico")
+    patterns = {"RE_ENLACE": ordenar.RE_ENLACE, "RE_WHOLE_LINK": ordenar.RE_WHOLE_LINK,
+                "RE_MARKDOWN_LINK": ordenar.RE_MARKDOWN_LINK, "RE_RENGLON_DE_UNA": ordenar.RE_RENGLON_DE_UNA,
+                "RE_ENLACE_A_NOTA": medico_mod.RE_ENLACE_A_NOTA}
+    slow, worst = [], 0.0
+    for unit in SLOW_LINK_UNITS:
+        for head in ("", "- ", "[a](", "[a](<"):
+            text = head + unit * (200_000 // len(unit) + 1)
+            for name, pattern in patterns.items():
+                started = time.perf_counter()
+                list(pattern.finditer(text))
+                elapsed = time.perf_counter() - started
+                worst = max(worst, elapsed)
+                if elapsed >= 0.5:
+                    slow.append((name, unit, round(elapsed, 2)))
+                if slow:
+                    break
+            if slow:
+                break
+        if slow:
+            break
+    probar(f"200 KB de cada patrón, en menos de 0,5 s cada expresión (peor {worst:.3f} s)", not slow, slow)
+
+
+def check_link_patterns_equivalence(t):
+    seccion("Las expresiones de enlaces reconocen lo mismo que antes")
+    import random
+    ordenar = importlib.import_module("ordenar")
+    medico_mod = importlib.import_module("medico")
+    target = r"((?:(?<=<)|(?<=<\./))[^>#\n]+?\.md|[^)>#\s]+\.md)"
+    before = [re.compile(rf"\[[^\]\n]*\]\(\s*<?(?:\./)?{target}[)#>\s]", re.I),
+              re.compile(rf"\[[^\]\n]*\]\(\s*<?(?:\./)?{target}[^)\n]*\)", re.I)]
+    after = [ordenar.RE_ENLACE, ordenar.RE_WHOLE_LINK]
+    names = ("x.md", "mi nota.md", "carpeta/a-parte-2.md", "a.b.md", "Ñandú.MD", "v[1].md", "a-historia-3.md", "x(2.md")
+    labels = ("a", "", "Mi nota", "2", "parte de x", "a, b; c")
+    words = ("riego", "— el gancho", "(archivo)", "| celda |", "partes", ";", ",", "x.md", "(ver)")
+    garbage = ("[", "](", "<", ">", "[a](<x ", "[a](", "](<", ")", "[[x]]", "[b](<./ ")
+
+    def link():
+        name = random_.choice(names)
+        dest = random_.choice(("", "", "./")) + name + random_.choice(("", "", "#parte"))
+        if " " in name or random_.random() < 0.3:
+            dest = f"<{dest}>"
+        title = random_.choice(("", "", ' "t"'))
+        return f"[{random_.choice(labels)}]({dest}{title})"
+
+    random_ = random.Random(20261225)
+    different, lost, checked = [], [], 0
+    for _ in range(20000):
+        parts = [link() if random_.random() < 0.6 else random_.choice(words) for _ in range(random_.randint(1, 5))]
+        clean = " ".join(parts)
+        for old, new in zip(before, after):
+            expected = [(m.span(), m.group(1)) for m in old.finditer(clean)]
+            checked += len(expected)
+            got = [(m.span(), m.group(1)) for m in new.finditer(clean)]
+            if expected != got:
+                different.append((clean, expected, got))
+        well_formed = link()
+        dirty = f"{random_.choice(garbage)} {well_formed} {random_.choice(garbage)}"
+        name = before[0].search(well_formed)
+        for pattern in (ordenar.RE_ENLACE, medico_mod.RE_ENLACE_A_NOTA):
+            if name and "(2" not in well_formed:
+                found = [m.group(1 if pattern is ordenar.RE_ENLACE else 2) for m in pattern.finditer(dirty)]
+                if name.group(1) not in found:
+                    lost.append((pattern.pattern[:30], dirty, found))
+    probar(f"en 20.000 renglones bien formados dan los mismos enlaces que las de antes ({checked} enlaces)",
+           not different and checked > 30000, different[:3])
+    probar("un enlace bien formado rodeado de basura se sigue reconociendo", not lost, lost[:3])
+
+
+def check_parenthesis_link(t):
+    seccion("Una nota con paréntesis en el nombre")
+    ordenar = importlib.import_module("ordenar")
+    written = ordenar.cambio_de_indice("- [N](<nota(1).md>) — riego\n", "nota(1).md", "nota(1)-historia-1.md", "N, historia 1",
+                                       "g", 1)[0] or ""
+    names = [m.group(1) for m in ordenar.RE_ENLACE.finditer(written)]
+    probar("su enlace sale entre <> y se vuelve a reconocer (antes quedaba sin ellos y ningún lector lo veía)",
+           names == ["nota(1).md", "nota(1)-historia-1.md"] and "](<nota(1)-historia-1.md>)" in written
+           and ordenar.enlace_a("a(2).md") == "[a(2).md](<a(2).md>)" and ordenar.enlace_a("a.md") == "[a.md](a.md)", written)
+    cleaned = ordenar.limpiar("Ver [la nota](<nota(1).md>) y [otra](b.md)")
+    probar("al limpiar un título no quedan restos del enlace", cleaned == "Ver la nota y otra", cleaned)

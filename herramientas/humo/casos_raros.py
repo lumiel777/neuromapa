@@ -49,6 +49,11 @@ def revisar_detalles_de_lectura(t):
     probar("un documento que empieza con una raya --- y tiene otra mucho más abajo no pierde ese tramo como si fuera el "
            "encabezado (el encabezado tiene que cerrar en 200 renglones)", datos == {} and cuerpo == largo
            and ordenar.fin_de_cabeza(largo.split("\n")) == 0, (datos, len(cuerpo)))
+    folded, _ = nucleo.separar_frontmatter("---\ndescription: >-\n  Primera parte\n  y la segunda.\nmetadata:\n"
+                                           "  note: |\n    uno\n    dos\n  type: project\n---\n\nCuerpo.\n")
+    probar("una descripción en bloque de YAML (>- o |) se lee entera y no queda como «>-»",
+           folded == {"description": "Primera parte y la segunda.", "metadata": {"note": "uno\ndos", "type": "project"}},
+           folded)
     casos = {"````\n```\n# Adentro uno\n```\n````\n# Afuera uno": ["Afuera uno"],
              "```python``` en un renglón\n# Afuera dos": ["Afuera dos"],
              "~~~\n```\n# Adentro tres\n~~~\n# Afuera tres": ["Afuera tres"],
@@ -99,13 +104,54 @@ def revisar_enlace_con_ruta_completa(t):
            (de_referencias, rotos))
 
 
+def check_code_spans_reuse(t):
+    text = "Antes `uno` y después\n```\ndos\n```\n"
+    first = nucleo.tramos_de_codigo(text)
+    probar("los tramos de código de un mismo texto se calculan una vez y no se pueden modificar desde afuera (antes se "
+           "rehacían unas siete veces por nota)",
+           isinstance(first, tuple) and nucleo.tramos_de_codigo(text) is first and len(first) == 2, first)
+
+
+def check_stale_listing_notices(t):
+    stale = str(t / "carpeta-que-ya-no-esta")
+    for seen in (nucleo.podadas, nucleo.delicadas, nucleo.sin_entrar):
+        seen[stale] = (stale, "x")
+    nucleo.desde_disco(con_entidades=False)
+    probar("al volver a leer las notas no quedan avisos de carpetas de la lectura anterior",
+           not any(stale in seen for seen in (nucleo.podadas, nucleo.delicadas, nucleo.sin_entrar)))
+
+
+def check_history_lock(t):
+    import historial
+    from archivos import soltar_candado, tomar_candado
+    if not historial.hay_git():
+        saltear("sin git en el PATH, salteado")
+        return
+    historial.CARPETA.mkdir(parents=True, exist_ok=True)
+    asked = []
+    original = historial.save_versions
+    historial.save_versions = lambda: asked.append(True)
+    held = tomar_candado(str(historial.CARPETA / "estado.lock"))
+    try:
+        busy = historial.guardar()
+    finally:
+        soltar_candado(held)
+    try:
+        historial.guardar()
+    finally:
+        historial.save_versions = original
+    probar("mientras otro proceso guarda el historial de la memoria, este no toca estado.json; después sí",
+           busy is False and asked == [True], (busy, asked))
+
+
 def revisar_tiempo_relativo(t):
     seccion("Fechas relativas («ayer», «mañana») en notas viejas")
     nota = t / "memoria" / "con-fechas-relativas.md"
     nota.write_text(frontmatter("con-fechas-relativas", "Nota vieja con fechas relativas para la prueba", "project")
                     + "Para mañana: rehacer los arreglos.\n\nLeí un error viejo como si fuera de\nayer.\n\n"
                     + "El texto de la app dice `vuelve\nmañana` y está bien.\n\nEl 20/11 quedó para mañana.\n\n"
-                    + "Una mañana de lluvia.\n\nMostraba tomorrow's forecast.\n", encoding="utf-8")
+                    + "Una mañana de lluvia.\n\nMostraba tomorrow's forecast.\n"
+                    + "\nPasado mañana se riega.\n", encoding="utf-8")
     viejo = time.time() - 3 * 86400
     os.utime(nota, (viejo, viejo))
     try:
@@ -113,6 +159,9 @@ def revisar_tiempo_relativo(t):
         avisos = [h for h in medico.regla_tiempo_relativo(cerebro) if cerebro.por_id[h["nota"]]["ruta"] == str(nota)]
     finally:
         nota.unlink()
+    later = [h for h in avisos if "«pasado mañana»" in h["texto"].lower()]
+    probar("«pasado mañana» sin fecha también queda para revisar (antes «pasado» lo tapaba)", len(later) == 1, avisos)
+    avisos = [h for h in avisos if h not in later]
     probar("en una nota de hace días, «para mañana» sin fecha queda para revisar; «como si fuera de ayer», un texto "
            "entre comillas invertidas, un renglón con fecha, «una mañana» y «tomorrow's» no",
            [h["linea"] for h in avisos] == [9]
@@ -234,10 +283,16 @@ def revisar_codificaciones(t):
          "después de la cosecha.\nLa configuración de la tijera va con eñe y con tildes.\n").encode("utf-8") + b"Fin \xe9.\n")
     (memoria / "viejo-cp1252.md").write_bytes((frontmatter("viejo-cp1252", "Una nota vieja del vivero", "project")
                                                + "El año nuevo se festeja en el galpón.\n").encode("cp1252"))
+    (memoria / "raro-latin.md").write_bytes(frontmatter("raro-latin", "Una nota del galpon", "project").encode("ascii")
+                                            + b"Un byte que cp1252 no define: \x81 \xe9 del galpon de semillas.\n")
     (mundo / "config.json").write_text(json.dumps({"usuario": "Ana", "fuentes": [
         {"id": "memoria", "nombre": "Memoria", "color": "#E64980", "raices": [[str(memoria), False, ""]], "memoria": True,
          "foco": True}]}), encoding="utf-8")
     codigo, salud = cerebro_en(mundo, "--salud", "--todo")
+    latin = [r for r in salud.splitlines() if "raro-latin.md" in r]
+    probar("una nota con un byte que cp1252 no define se lee como latin-1 con aviso, en vez de quedar fuera del mapa",
+           codigo == 0 and any(r.startswith("AVISO") and "latin-1" in r for r in latin)
+           and not any("No pude leer" in r for r in latin), latin)
     _, buscado = cerebro_en(mundo, "--buscar", "configuración de la tijera")
     _, riego = cerebro_en(mundo, "--sobre", "riego del invernadero")
     renglones = salud.splitlines()
@@ -289,14 +344,15 @@ def revisar_carpeta_sin_permiso(t):
         return
     mundo = t / "sin-permiso"
     abierta, cerrada, honda = mundo / "abierta", mundo / "cerrada", mundo / "honda"
-    for carpeta in (abierta, cerrada, honda / "adentro"):
+    for carpeta in (abierta, cerrada, honda / "adentro", honda / "descartable" / "cerrada"):
         carpeta.mkdir(parents=True)
         (carpeta / "nota.md").write_text("# Nota\n\nEl riego del vivero.\n", encoding="utf-8")
     (mundo / "en-vivo").mkdir()
     (mundo / "config.json").write_text(json.dumps({"usuario": "Ana", "fuentes": [
         {"id": "abierta", "raices": [[str(abierta), False, ""]]}, {"id": "cerrada", "raices": [[str(cerrada), False, ""]]},
-        {"id": "honda", "raices": [[str(honda), True, ""]]}]}), encoding="utf-8")
-    cerradas = (cerrada, honda / "adentro")
+        {"id": "honda", "raices": [[str(honda), True, ""]]}], "excluir_fragmentos": ["\\descartable\\"]}),
+        encoding="utf-8")
+    cerradas = (cerrada, honda / "adentro", honda / "descartable" / "cerrada")
 
     def permiso(carpeta, cerrar):
         if os.name == "nt":
@@ -314,10 +370,12 @@ def revisar_carpeta_sin_permiso(t):
             permiso(carpeta, False)
     renglones = [r for r in salud.splitlines() if r.startswith("AVISO   No pude entrar")]
     probar("una carpeta sin permiso de lectura no tumba el mapa (antes, --salud salía con un error de Python en inglés sin "
-           "revisar nada) ni se saltea callada adentro de una recursiva: --salud nombra cada una y sigue con lo demás",
+           "revisar nada) ni se saltea callada adentro de una recursiva: --salud nombra cada una y sigue con lo demás; una "
+           "carpeta que «excluir_fragmentos» deja afuera no se recorre ni se nombra",
            codigo == 0 and "Traceback" not in salud and len(renglones) == 2
            and any(f"a {cerrada} (" in r for r in renglones) and any(f"a {honda / 'adentro'} (" in r for r in renglones)
-           and all("no tengo permiso" in r for r in renglones), (codigo, renglones, salud[-500:]))
+           and all("no tengo permiso" in r for r in renglones) and "descartable" not in salud,
+           (codigo, renglones, salud[-500:]))
 
 
 def revisar_fecha_rara(t):
@@ -365,6 +423,20 @@ def revisar_escritura_segura(t):
            "viejo), y lo escrito se fuerza al disco antes de dar el cambio por hecho",
            real.read_text(encoding="utf-8") == "lo nuevo\n" and os.stat(real).st_nlink == 2 and len(forzados) == 1,
            (real.read_text(encoding="utf-8"), os.stat(real).st_nlink, forzados))
+    world = carpeta / "salida"
+    (world / "notas").mkdir(parents=True)
+    (world / "en-vivo").mkdir()
+    (world / "ocupada").mkdir()
+    (world / "notas" / "una.md").write_text("# Una\n", encoding="utf-8")
+    (world / "config.json").write_text(json.dumps({"usuario": "Ana", "fuentes": [
+        {"id": "notas", "raices": [[str(world / "notas"), False, ""]]}]}), encoding="utf-8")
+    fresh = world / "no" / "existe" / "mapa.html"
+    code, output = cerebro_en(world, "--salida", str(fresh))
+    taken_code, taken_output = cerebro_en(world, "--salida", str(world / "ocupada"))
+    probar("--salida a una carpeta que no existe la crea; si no se puede escribir, lo dice en un renglón y sale con 1 (antes "
+           "salía un error de Python después de haber armado todo)",
+           code == 0 and fresh.is_file() and taken_code == 1 and "Traceback" not in taken_output,
+           (code, output[-200:], taken_code, taken_output[-300:]))
     destino, enlace = carpeta / "destino.md", carpeta / "enlace.md"
     destino.write_text("lo viejo\n", encoding="utf-8")
     try:
@@ -377,6 +449,116 @@ def revisar_escritura_segura(t):
            "archivo común y el destino con lo viejo)",
            enlace.is_symlink() and destino.read_text(encoding="utf-8") == "lo nuevo\n",
            (enlace.is_symlink(), destino.read_text(encoding="utf-8")))
+
+
+def check_state_backups(t):
+    seccion("Respaldo rotativo del estado valioso y valores por defecto del config")
+    import archivos
+    import aprender
+    base = t / "respaldo-estado"
+    live = base / "en-vivo"
+    live.mkdir(parents=True)
+    day = 86400
+    start = time.mktime((2026, 3, 1, 12, 0, 0, 0, 0, -1))
+    learned = live / "aprendido.json"
+    folder = base / "respaldos" / "estado" / "aprendido.json"
+    for n in range(7):
+        learned.write_text(json.dumps({"vuelta": n}), encoding="utf-8")
+        archivos.backup_state_file(learned, now=start + n * day)
+    kept = sorted(p.name for p in folder.iterdir())
+    last = json.loads((folder / kept[-1]).read_text(encoding="utf-8")) if kept else {}
+    probar("siete escrituras en siete días distintos dejan exactamente 5 copias, las más nuevas",
+           len(kept) == 5 and kept[0].startswith("20260303-") and last == {"vuelta": 6}, kept)
+    archivos.backup_state_file(learned, now=start + 6 * day + 3600)
+    archivos.backup_state_file(learned, now=start + 6 * day + 7200)
+    probar("dos escrituras el mismo día dejan una sola copia de ese día",
+           len(list(folder.iterdir())) == 5 and len([p for p in folder.iterdir() if p.name.startswith("20260307-")]) == 1,
+           sorted(p.name for p in folder.iterdir()))
+    secret = live / "clave.txt"
+    secret.write_text("no-se-copia", encoding="utf-8")
+    archivos.backup_state_file(secret, now=start)
+    archivos.backup_state_file(live / "no-existe.json", now=start)
+    probar("clave.txt nunca se respalda, y un archivo que no existe no rompe nada",
+           not (base / "respaldos" / "estado" / "clave.txt").exists())
+    if os.name != "nt":
+        modes = {stat.S_IMODE(p.stat().st_mode) for p in folder.iterdir()}
+        probar("en Mac y Linux las copias quedan 0600 y la carpeta 0700",
+               modes == {0o600} and stat.S_IMODE(folder.stat().st_mode) == 0o700, modes)
+    shelf = base / "otro" / "en-vivo"
+    shelf.mkdir(parents=True)
+    (shelf / "aprendido.json").write_text('{"v": 1, "dias": {}}', encoding="utf-8")
+    aprender.olvidar(shelf, ["nada.md"])
+    probar("aprender.olvidar respalda aprendido.json antes de reescribirlo",
+           len(list((shelf.parent / "respaldos" / "estado" / "aprendido.json").glob("*-aprendido.json"))) == 1)
+    import ordenar
+    import pruebas
+    facts = base / "hechos.json"
+    facts.write_text('{\n  "hechos": [\n  ]\n}\n', encoding="utf-8")
+    facts_folder = base / "respaldos" / "estado" / "hechos.json"
+    archivos.backup_state_file(facts, now=time.time() - 5)
+    proposals = base / "hechos-propuestos.json"
+    proposals.write_text(json.dumps({"propuestas": [{"numero": 1, "id": "x", "nota": str(base / "n.md"), "linea": 1,
+                                                     "que": "cuenta", "patron": "p", "dice": 1, "hoy": 2,
+                                                     "como_contar": {"tipo": "x"}}]}), encoding="utf-8")
+    saved = (pruebas.PROPUESTAS, medico.HECHOS)
+    pruebas.PROPUESTAS, medico.HECHOS = proposals, facts
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            approved = pruebas.main_aprobar("1")
+    finally:
+        pruebas.PROPUESTAS, medico.HECHOS = saved
+    probar("--aprobar-hecho respalda hechos.json aunque ya haya una copia de hoy, y la copia tiene lo de antes",
+           approved == 0 and len(list(facts_folder.iterdir())) == 2
+           and any(p.read_text(encoding="utf-8") == '{\n  "hechos": [\n  ]\n}\n' for p in facts_folder.iterdir()),
+           sorted(p.name for p in facts_folder.iterdir()))
+    renamed_old, renamed_new = base / "vieja.md", base / "nueva.md"
+    renamed_old.write_bytes(b"# vieja\n")
+    facts_before = facts.read_bytes()
+    plan = {"ruta": renamed_old, "nueva": renamed_new,
+            "cambios": [{"ruta": renamed_old, "antes": b"# vieja\n", "despues": b"# nueva\n", "propio": True}],
+            "datos": [{"ruta": facts, "antes": facts_before, "despues": facts_before + b" ", "cuantas": 1}]}
+    time.sleep(1.1)
+    ordenar.aplicar_nombre(plan, base)
+    probar("renombrar una nota respalda hechos.json aunque ya haya una copia de hoy",
+           len(list(facts_folder.iterdir())) == 3 and renamed_new.exists(), sorted(p.name for p in facts_folder.iterdir()))
+    blocked = base / "bloqueada"
+    blocked.mkdir()
+    (blocked / "respaldos").write_text("soy un archivo", encoding="utf-8")
+    (blocked / "aprendido.json").write_text("{}", encoding="utf-8")
+    probar("si la carpeta de respaldos no se puede crear, no rompe: avisa con None y el archivo queda como estaba",
+           archivos.backup_state_file(blocked / "aprendido.json") is None
+           and (blocked / "aprendido.json").read_text(encoding="utf-8") == "{}")
+    alien = base / "ajena"
+    alien_folder = alien / "respaldos" / "estado" / "aprendido.json"
+    alien_folder.mkdir(parents=True)
+    (alien / "aprendido.json").write_text("{}", encoding="utf-8")
+    strangers = [alien_folder / "x-aprendido.json", alien_folder / "20260301-120000-x-aprendido.json",
+                 alien_folder / "20260301-aprendido.json"]
+    for stranger in strangers:
+        stranger.write_text("ajeno", encoding="utf-8")
+    for n in range(4):
+        archivos.backup_state_file(alien / "aprendido.json", keep=2, now=start + n * day)
+    mine = [p for p in alien_folder.iterdir() if p not in strangers]
+    probar("un archivo ajeno (x-aprendido.json y parecidos) ni cuenta para el día ni para el tope, ni se borra",
+           all(s.exists() for s in strangers) and len(mine) == 2, sorted(p.name for p in alien_folder.iterdir()))
+    back = alien / "reloj"
+    back.mkdir()
+    (back / "aprendido.json").write_text('{"r": 1}', encoding="utf-8")
+    for n in (5, 4, 3):
+        archivos.backup_state_file(back / "aprendido.json", keep=2, now=start + n * day)
+    names = sorted(p.name for p in (back / "respaldos" / "estado" / "aprendido.json").iterdir())
+    probar("si el reloj retrocede, la copia recién hecha no se borra", len(names) == 2 and names[0].startswith("20260304-"),
+           names)
+    old = base / "viejo" / "config.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps({"usuario": "Ana", "fuentes": [{"id": "x", "raices": [str(base)]}]}), encoding="utf-8")
+    before = old.read_bytes()
+    loaded = configuracion.cargar(old)
+    probar("un config.json viejo, sin las claves nuevas, carga con los valores por defecto y no se reescribe",
+           old.read_bytes() == before and loaded["aprender"] == configuracion.aprender_de({})
+           and loaded["partir_sola"] == configuracion.partir_sola_de({})
+           and loaded["indice_meta_kb"] == configuracion.indice_meta_de({})
+           and loaded["borrar_registros_dias"] == configuracion.dias_de_registro({}), loaded.get("aprender"))
 
 
 def revisar_tope_de_procesos(t):
@@ -634,6 +816,33 @@ def revisar_topes_de_tamano(t):
     probar("una nota que pasa el tope no se lee entera (antes se cargaba toda en memoria) y --salud dice cuál es y qué "
            "hacer", len(saltada) == 1 and "MB" in saltada[0] and "--partir" in saltada[0]
            and not any(n["ruta"].endswith("gigante.md") for n in cerebro.nodos), saltada)
+    requested = []
+
+    class Spy:
+        def __init__(self, path, mode):
+            self.real = open(path, mode)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            self.real.close()
+
+        def fileno(self):
+            return self.real.fileno()
+
+        def read(self, size=-1):
+            requested.append(size)
+            return self.real.read(size)
+
+    small = t / "memoria" / "MEMORY.md"
+    nucleo.open = Spy
+    try:
+        text, length = nucleo.leer_texto(small)
+    finally:
+        del nucleo.open
+    probar("leer una nota pide su tamaño real y no los 16 MB del tope (con miles de notas eran decenas de GB reservados)",
+           text and length == small.stat().st_size and requested and max(requested) <= length + 1, requested)
     entrada_real, tope = sys.stdin, hooks_comun.TOPE_ENTRADA
     resultados_entrada = []
     try:

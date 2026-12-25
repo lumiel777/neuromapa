@@ -16,6 +16,8 @@ MARCA = os.path.join("en-vivo", "durmiendo.txt")
 LLENA = os.path.join("en-vivo", "memoria-llena.txt")
 ESPERA_LLENA = 10 * 60
 MEMO = os.path.join("en-vivo", "dormir-claude.json")
+RUN_LOCK = os.path.join("en-vivo", "dormir.run.lock")
+WAKE_LOCK = os.path.join("en-vivo", "despertar.lock")
 VERSION = 1
 CADA = 20 * 3600
 ESPERA_MARCA = 15 * 60
@@ -112,15 +114,27 @@ def falta_partir(carpeta, ahora):
     return (reintento or (llena is not None and abs(ahora - llena) >= ESPERA_LLENA)) and marca_libre(carpeta, ahora)
 
 
+def pending_work(carpeta, ahora):
+    return "--dormir" if hace_falta(carpeta, ahora) else "--partir-llenas" if falta_partir(carpeta, ahora) else ""
+
+
 def despertar(carpeta, programa, ahora=None):
     ahora = time.time() if ahora is None else ahora
-    opcion = "--dormir" if hace_falta(carpeta, ahora) else "--partir-llenas" if falta_partir(carpeta, ahora) else ""
-    if not opcion:
+    if not pending_work(carpeta, ahora):
         return False
     marca = ruta(carpeta, MARCA)
     permisos.crear(os.path.dirname(marca))
-    with open(marca, "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"{int(ahora)}\n")
+    lock = tomar_candado(ruta(carpeta, WAKE_LOCK))
+    if lock is None and hay_candados():
+        return False
+    try:
+        opcion = pending_work(carpeta, ahora)
+        if not opcion:
+            return False
+        with open(marca, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"{int(ahora)}\n")
+    finally:
+        soltar_candado(lock)
     problemas.lanzar_de_fondo([sys.executable, programa, opcion])
     return True
 
@@ -283,7 +297,7 @@ def sonando(datos, ahora):
 
 def linea_claude(p):
     v = p.get("claude") or {}
-    por_que = f' {citar(v["por_que"], LARGO_MIRAR)[1:-1].rstrip(".")}' if v.get("por_que") else ""
+    por_que = f' {citar(v["por_que"].rstrip("."), LARGO_MIRAR)}' if v.get("por_que") else ""
     prueba = f' ({v["prueba"]})' if v.get("prueba") else ""
     return f'     Claude lo miró: {VEREDICTOS.get(v.get("veredicto"), VEREDICTOS["no_se"])}.{por_que}{prueba}.'
 
@@ -337,6 +351,8 @@ def texto_lista(datos, comando, usuario):
             if choque:
                 lineas += [f'     acá:  {citar(p["antes"], 4 * ALREDEDOR)}',
                            f'     allá: {citar(p["otra"]["antes"], 4 * ALREDEDOR)}']
+                if p.get("por_que"):
+                    lineas.append(f'     según Claude: {citar(p["por_que"].rstrip("."), LARGO_MIRAR)}')
             elif p.get("claude"):
                 lineas.append(linea_claude(p))
     quien = usuario or "el usuario"
@@ -537,6 +553,20 @@ def main_partir_llenas():
 
 def main_dormir():
     import cerebro as nucleo
+    path = ruta(nucleo.DATOS, RUN_LOCK)
+    permisos.crear(os.path.dirname(path))
+    lock = tomar_candado(path)
+    if lock is None and hay_candados():
+        print("Ya hay otra pasada corriendo: no arranco una segunda.")
+        return 1
+    try:
+        return run_pass()
+    finally:
+        soltar_candado(lock)
+
+
+def run_pass():
+    import cerebro as nucleo
     import configuracion
     import medico
     comienzo = time.time()
@@ -638,7 +668,7 @@ def elegir(numeros, lista, opcion, solo_aplicables):
     return [por_numero[n] for n in pedidos], None
 
 
-def aplicar_en_archivo(ruta_nota, elegidas, pendientes):
+def aplicar_en_archivo(ruta_nota, elegidas, pendientes, data_folder):
     try:
         with open(ruta_nota, "rb") as f:
             crudo = f.read()
@@ -679,7 +709,14 @@ def aplicar_en_archivo(ruta_nota, elegidas, pendientes):
         renglones[i] = nuevo + fin
     if not cambiados:
         return errores
-    escribir_atomico(ruta_nota, (BOM if bom else b"") + "\n".join(renglones).encode("utf-8"))
+    import ordenar
+    try:
+        with ordenar.writer_lock(data_folder):
+            ordenar.respaldar(data_folder, [ruta_nota], que="aplicar")
+            ordenar.unchanged(ruta_nota, crudo)
+            escribir_atomico(ruta_nota, (BOM if bom else b"") + "\n".join(renglones).encode("utf-8"))
+    except (OSError, RuntimeError) as error:
+        return {p["id"]: errores.get(p["id"]) or f"{error}: no la toco" for p in elegidas}
     viejos = {antes: despues for antes, despues in cambiados.values()}
     for p in pendientes:
         if p["ruta"] == ruta_nota and p.get("antes") in viejos:
@@ -700,8 +737,12 @@ def main_aplicar(numeros):
         ids = {p["id"] for p in elegidas}
         resto = [p for p in lista if p["id"] not in ids]
         errores = {}
+        import ordenar
+        ordenar.guardar_historial()
         for ruta_nota in sorted({p["ruta"] for p in elegidas}):
-            errores.update(aplicar_en_archivo(ruta_nota, [p for p in elegidas if p["ruta"] == ruta_nota], resto))
+            errores.update(aplicar_en_archivo(ruta_nota, [p for p in elegidas if p["ruta"] == ruta_nota], resto,
+                                              nucleo.DATOS))
+        ordenar.guardar_historial()
         ahora = time.time()
         aplicadas = datos.setdefault("aplicadas", {})
         for p in elegidas:
@@ -779,7 +820,8 @@ def aviso(carpeta, sesion, comando, usuario, ahora=None):
             f"{f' ({de_claude} los encontró Claude)' if de_claude else ''} (lo agrega un hook y avisa una "
             f"sola vez). Cuando termines lo que {quien} pide, contáselo en una línea; si quiere verlos: {comando} "
             f"--propuestas. Solo se aplica lo que {quien} apruebe ({comando} --aplicar con los números): Neuromapa no "
-            "toca las notas solo.")
+            "aplica arreglos solo (lo que sí hace solo, si «partir_sola» está prendido, es partir las memorias casi "
+            "llenas y juntar renglones de historias del índice, y eso lo avisa aparte).")
 
 
 def linea_salud(carpeta=None):

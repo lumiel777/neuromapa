@@ -1,9 +1,13 @@
 import bisect
+import contextlib
 import difflib
+import functools
+import hashlib
 import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import time
 from collections import Counter
@@ -12,6 +16,7 @@ from pathlib import Path
 import archivos
 import cerebro as nucleo
 import permisos
+import search_store
 from archivos import escribir_atomico
 from textos import Cercos, cantidad, citar, decimal, sin_marcas
 
@@ -36,6 +41,10 @@ LARGO_RAIZ = 4
 ANCHO_FRAGMENTO = 160
 SECCIONES_POR_NOTA = 3
 MAXIMO_TERMINOS = 16
+CLOSING_WORDS = 16
+CLOSING_SLOTS = 10
+COMMON_SHARE = 0.10
+COMMON_FLOOR = 50
 POTENCIA_RAREZA = 2
 COBERTURA_MINIMA = 0.5
 ALCANCE = tuple(f["id"] for f in nucleo.FUENTES if f.get("foco"))
@@ -57,6 +66,7 @@ about after again all also any because been before being both but each few had h
 most my nor not now off once only other our out over own same she so some such than their them then these they those
 through too under until up very we were while whom don doesn didn isn wasn aren
 che decime dime contame fijate semana queria quisiera podrias dale hagamos hago hacemos tenemos
+sea sean haces hacia aqui ahi esas aquel aquella estoy estamos sido
 """.split())
 TIPOS = (
     ("instrucciones", "Instrucciones y el índice (se cargan en cada chat)", ("instrucciones", "indice")),
@@ -90,6 +100,7 @@ PARECIDO_MINIMO = 0.75
 PESO_ERRATA_DUDOSA = 0.6
 DISTANCIA_ERRATA = 2
 SUGERENCIAS = 3
+NEAR_CANDIDATES = 8
 LARGO_CORREGIBLE = 4
 NOTAS_RARA = 2
 NOTAS_COMUN = 5
@@ -133,6 +144,8 @@ COLOR_REGLAS = "#E69F00"
 COLOR_NINGUNO = "#868E96"
 EXT_VERIFICABLES = frozenset(EXT_COMPROBAR) - {"ps1", "psm1", "sh", "bat", "cmd", "sql", "prisma"}
 TOPE_NOMBRES = 50000
+MAX_WALKED_FILES = 2_000_000
+CODE_WALK_SECONDS = 8.0
 COMPROBAR = 3
 COMPROBAR_APRENDIDO = 1
 PESO_ABIERTO = 1.0
@@ -170,16 +183,22 @@ APRENDIDO_LARGO = "no lo nombra la nota, pero se abrió junto con"
 AVISOS_MEDICO = ("anclaCorrida", "hecho", "commitInexistente", "rutaVieja", "yaResuelto")
 AVISOS_VIEJOS = ("hecho", "commitInexistente", "rutaVieja")
 PREFIJO_RESUELTO = "Puede que ya esté resuelto"
-INDICE_GUARDADO = "indice-busqueda.json"
+INDICE_GUARDADO = "search-store.json"
 INDICE_VIEJO = "indice-busqueda.pickle"
+OLD_JSON_INDEX = "indice-busqueda.json"
 VIDA_INDICE = 15 * 60
 AGUANTE_ENCOGIDO = 30 * 60
 ESPERA_INDICE = 6.0
-REARMANDO = "rearmando-indice.txt"
+REARMANDO = "rearming-store.txt"
 ESPERA_REARMADO = 120
-VERSION_INDICE = 6
+REBUILD_WAIT = 600.0
+VERSION_INDICE = 7
+CODE_TABLE = "code-table.json"
+CODE_TABLE_LIFE = 60 * 60
+BACKGROUND_WALK_SECONDS = 300.0
+FORMS_CACHE_LIMIT = 300_000
 MODULOS_DEL_INDICE = ("cerebro.py", "buscador.py", "medico.py", "configuracion.py", "textos.py", "archivos.py",
-                      "entidades.py", "donde.py", "fichas.py", "consultas.py")
+                      "entidades.py", "donde.py", "fichas.py", "consultas.py", "search_store.py")
 _formas_de = {}
 
 
@@ -207,6 +226,10 @@ def terminos(texto):
             if f not in salida:
                 salida.append(f)
     return salida
+
+
+def query_words(text):
+    return [t for t in terminos(text) if not (t.isdigit() and len(t) < 3)]
 
 
 def contar(texto):
@@ -437,22 +460,71 @@ def grupos_de_proyecto(cerebro):
                      for g in grupos if cuenta[g["id"]]]
 
 
-def rutas_de_codigo():
+def code_roots():
+    roots = [r["ruta"] for p in nucleo.CONFIG["proyectos"] for r in p["codigo"]]
+    return roots + [p["raiz"] for p in nucleo.CONFIG["proyectos"] if not p["codigo"]] + nucleo.carpetas_propias()
+
+
+def walk_code(budget):
     from medico import PODA_CODIGO
-    raices = [r["ruta"] for p in nucleo.CONFIG["proyectos"] for r in p["codigo"]]
-    raices += [p["raiz"] for p in nucleo.CONFIG["proyectos"] if not p["codigo"]] + nucleo.carpetas_propias()
     rutas = {}
-    vistos = 0
-    for raiz in raices:
+    code_files = walked = 0
+    deadline = time.monotonic() + budget
+    for raiz in code_roots():
         for carpeta, subcarpetas, archivos in os.walk(raiz):
-            subcarpetas[:] = [s for s in subcarpetas if s.lower() not in PODA_CODIGO and not nucleo.carpeta_podada(s)]
-            vistos += len(archivos)
-            if vistos > TOPE_NOMBRES:
-                return None
-            for a in archivos:
-                if a.rsplit(".", 1)[-1].lower() in EXT_VERIFICABLES:
+            subcarpetas[:] = [s for s in subcarpetas if s.lower() not in PODA_CODIGO and not nucleo.carpeta_podada(s)
+                              and not nucleo.ignored_by_file(os.path.join(carpeta, s), True)]
+            candidates = [a for a in archivos if a.rsplit(".", 1)[-1].lower() in EXT_VERIFICABLES]
+            walked += len(archivos)
+            code_files += len(candidates)
+            if code_files > TOPE_NOMBRES or walked > MAX_WALKED_FILES:
+                return None, False
+            if time.monotonic() > deadline:
+                return None, True
+            for a in candidates:
+                if not nucleo.ignored_by_file(os.path.join(carpeta, a)):
                     rutas.setdefault(a.lower(), set()).add(os.path.normpath(os.path.join(carpeta, a)))
-    return {nombre: sorted(lista) for nombre, lista in rutas.items()}
+    return {nombre: sorted(lista) for nombre, lista in rutas.items()}, False
+
+
+def rutas_de_codigo():
+    return walk_code(CODE_WALK_SECONDS)[0]
+
+
+def code_table_key():
+    import configuracion
+    return json.loads(json.dumps([code_roots(), TOPE_NOMBRES, MAX_WALKED_FILES, sorted(EXT_VERIFICABLES),
+                                  nucleo.firma(configuracion.archivo())]))
+
+
+def read_code_table(file, key):
+    try:
+        with open(file, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        if saved["key"] == key and (saved["paths"] is None or isinstance(saved["paths"], dict)):
+            return saved
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def code_table(folder):
+    file = Path(folder) / CODE_TABLE
+    key = code_table_key()
+    saved = read_code_table(file, key)
+    if saved is not None and 0 <= time.time() - saved.get("built", 0) < CODE_TABLE_LIFE:
+        return saved["paths"], False
+    paths, timed_out = walk_code(CODE_WALK_SECONDS)
+    if timed_out:
+        return (None, True) if saved is None else (saved["paths"], False)
+    try:
+        permisos.crear(file.parent)
+        escribir_atomico(file, json.dumps({"key": key, "built": time.time(), "paths": paths}, ensure_ascii=False,
+                                          separators=(",", ":")))
+    except (OSError, ValueError):
+        import hooks_comun
+        hooks_comun.fallo()
+    return paths, False
 
 
 def pasajes_de(seccion):
@@ -548,10 +620,60 @@ def avisos_del_medico(cerebro):
     return salida
 
 
+def invalidate_store(folder, name):
+    header = folder / INDICE_GUARDADO
+    try:
+        summary = read_header(header)
+        if summary is None or summary["store"] != name:
+            return
+        header.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    nucleo.avisar("el índice de búsqueda está dañado; se está rearmando")
+    rearmar_de_fondo(header)
+
+
+def survives_damage(empty):
+    def wrap(method):
+        @functools.wraps(method)
+        def call(self, query, *arguments, **options):
+            try:
+                return method(self, query, *arguments, **options)
+            except sqlite3.DatabaseError:
+                if self.store is None:
+                    raise
+                self.store.on_damage()
+                self.viejo = True
+                return empty(self, query)
+        return call
+    return wrap
+
+
+def nothing_found(index, query):
+    return {"consulta": query, "corregida": None, "sugerencias": {}, "raras": {},
+            "terminos": terminos(query)[:MAXIMO_TERMINOS],
+            "total": 0, "ms": 0.0, "resultados": []}
+
+
+def nothing_about(index, topic):
+    return {"tema": topic, "corregida": None, "sugerencias": {}, "raras": {},
+            "terminos": terminos(topic)[:MAXIMO_TERMINOS],
+            "ms": 0.0, "notas": 0, "relevancia": 0.0, "conPasajes": 0, "casi": 0, "juntas": 0, "juntasSinPreguntas": 0,
+            "strongTogether": 0, "aproximado": False, "grupos": [], "leerPrimero": [], "decisiones": [],
+            "comprobar": [], "viejo": True}
+
+
 class Indice:
     viejo = False
+    store = None
+    section_notes = None
+    _code_file = None
+    _code_key = None
+    _code_stamp = None
+    _code_paths = None
+    _code_names = None
 
-    def __init__(self, cerebro, avisos=None):
+    def __init__(self, cerebro, avisos=None, code_paths=...):
         comienzo = time.perf_counter()
         self.notas = []
         self.secciones = []
@@ -650,25 +772,84 @@ class Indice:
         self.promedio_tarjeta = sum(con_tarjeta) / max(1, len(con_tarjeta))
         con_pregunta = [x for x in self.largos_pregunta if x]
         self.promedio_pregunta = sum(con_pregunta) / max(1, len(con_pregunta))
-        self.rutas_codigo = rutas_de_codigo()
+        self.rutas_codigo = rutas_de_codigo() if code_paths is ... else code_paths
         self.nombres_codigo = None if self.rutas_codigo is None else sorted(self.rutas_codigo)
         self.segundos = time.perf_counter() - comienzo
 
-    def a_datos(self):
-        datos = dict(vars(self))
-        datos["vecinos"] = [sorted(v) for v in self.vecinos]
-        datos["avisos"] = [[n, lista] for n, lista in self.avisos.items()]
-        datos["del_indice"] = [[n, linea, destino] for (n, linea), destino in self.del_indice.items()]
-        return datos
+    def publish(self, folder):
+        alpha = [w for w in self.vocabulario if len(w) >= 3 and w.isalpha()]
+        data = {k: v for k, v in vars(self).items()
+                if not k.startswith("_")
+                and k not in ("secciones", "post", "vocabulario", "por_inicial", "por_base", "viejo")}
+        data["vecinos"] = [sorted(v) for v in self.vecinos]
+        data["avisos"] = [[n, lista] for n, lista in self.avisos.items()]
+        data["del_indice"] = [[n, linea, destino] for (n, linea), destino in self.del_indice.items()]
+        meta = {
+            "data": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            "words": "\n".join(self.vocabulario),
+            "bases": "\n".join(map(forma_base, alpha)),
+            "section_notes": json.dumps([s[0] for s in self.secciones], separators=(",", ":")),
+            "routes": json.dumps([n["ruta"] for n in self.notas], ensure_ascii=False),
+        }
+        return search_store.write(folder, meta, self.secciones, self.post)
 
     @classmethod
-    def de_datos(cls, datos):
-        indice = cls.__new__(cls)
-        indice.__dict__.update(datos)
-        indice.vecinos = [set(v) for v in datos["vecinos"]]
-        indice.avisos = {n: [tuple(a) for a in lista] for n, lista in datos["avisos"]}
-        indice.del_indice = {(n, linea): destino for n, linea, destino in datos["del_indice"]}
-        return indice
+    def from_store(cls, folder, name):
+        store = search_store.Store(Path(folder) / name)
+        data = json.loads(store.meta("data"))
+        index = cls.__new__(cls)
+        index.__dict__.update(data)
+        index.vecinos = [set(v) for v in data["vecinos"]]
+        index.avisos = {n: [tuple(a) for a in lista] for n, lista in data["avisos"]}
+        index.del_indice = {(n, linea): destino for n, linea, destino in data["del_indice"]}
+        words = store.meta("words")
+        index.vocabulario = words.split("\n") if words else []
+        bases = iter(store.meta("bases").split("\n"))
+        index.por_inicial = {}
+        index.por_base = {}
+        for word in index.vocabulario:
+            if len(word) >= 3 and word.isalpha():
+                index.por_inicial.setdefault(word[0], []).append(word)
+                index.por_base.setdefault(next(bases), []).append(word)
+        index.section_notes = json.loads(store.meta("section_notes"))
+        index.secciones = search_store.Sections(store, len(index.section_notes))
+        index.post = search_store.Postings(store)
+        store.on_damage = functools.partial(invalidate_store, Path(folder), name)
+        index.store = store
+        index._code_file = Path(folder) / CODE_TABLE
+        index._code_key = code_table_key()
+        return index
+
+    def _refresh_code(self):
+        if self._code_file is None:
+            return
+        stamp = nucleo.firma(self._code_file)
+        if stamp != self._code_stamp:
+            saved = read_code_table(self._code_file, self._code_key)
+            self._code_paths = saved["paths"] if saved else None
+            self._code_names = None if self._code_paths is None else sorted(self._code_paths)
+            self._code_stamp = stamp
+
+    @property
+    def rutas_codigo(self):
+        self._refresh_code()
+        return self._code_paths
+
+    @rutas_codigo.setter
+    def rutas_codigo(self, paths):
+        self._code_paths = paths
+
+    @property
+    def nombres_codigo(self):
+        self._refresh_code()
+        return self._code_names
+
+    @nombres_codigo.setter
+    def nombres_codigo(self, names):
+        self._code_names = names
+
+    def note_of(self, s):
+        return self.secciones[s][0] if self.section_notes is None else self.section_notes[s]
 
     def expandir(self, termino):
         pesos = {termino: 1.0}
@@ -702,8 +883,26 @@ class Indice:
                 tf[unidad] = tf.get(unidad, 0.0) + peso * veces
         return tf
 
+    def query_terms(self, consulta):
+        words = terminos(consulta)
+        if len(words) <= MAXIMO_TERMINOS:
+            return words
+        quoted = set(terminos(" ".join(a or b for a, b in RE_TEXTUAL.findall(consulta))))
+
+        def rank(i):
+            spread = len(self.post.get(words[i], ()))
+            known = spread or words[i] in self.fichas
+            return words[i] not in quoted, not known, spread, i
+
+        ordered = sorted(range(len(words)), key=rank)
+        closing = [i for i in ordered if i >= len(words) - CLOSING_WORDS][:CLOSING_SLOTS]
+        rest = [i for i in ordered if i not in closing]
+        return [words[i] for i in sorted(closing + rest[:MAXIMO_TERMINOS - len(closing)])]
+
     def puntuar(self, consulta, permitidas=None, sugerencias=None, raras=None, preguntas=False):
-        palabras = terminos(consulta)[:MAXIMO_TERMINOS]
+        if len(_formas_de) > FORMS_CACHE_LIMIT:
+            _formas_de.clear()
+        palabras = self.query_terms(consulta)
         expansiones = [self.expandir(p) for p in palabras]
         for i, palabra in enumerate(palabras):
             parecidas = (sugerencias or {}).get(palabra)
@@ -743,8 +942,8 @@ class Indice:
                     cubre_pregunta.setdefault(n, set()).add(i)
             tf = self.por_termino(self.post, pesos)
             en_tarjetas = self.por_termino(self.tarjetas, pesos)
-            cuantas = len(tf) or len(en_tarjetas)
-            rareza.append(idf_de(total_secciones, cuantas) ** POTENCIA_RAREZA if cuantas else 0.0)
+            units, cuantas = (total_secciones, len(tf)) if tf else (total_notas, len(en_tarjetas))
+            rareza.append(idf_de(units, cuantas) ** POTENCIA_RAREZA if cuantas else 0.0)
             if tf:
                 en_texto.add(i)
             if en_tarjetas:
@@ -758,10 +957,10 @@ class Indice:
             if tf:
                 idf = idf_de(total_secciones, len(tf))
                 for s, veces in tf.items():
-                    if permitidas is not None and self.secciones[s][0] not in permitidas:
+                    if permitidas is not None and self.note_of(s) not in permitidas:
                         continue
                     por_seccion[s] = por_seccion.get(s, 0.0) + bm25(idf, veces, self.largos[s], self.promedio)
-                    cubiertas.setdefault(self.secciones[s][0], set()).add(i)
+                    cubiertas.setdefault(self.note_of(s), set()).add(i)
             tf = self.por_termino(self.fichas, pesos)
             if tf:
                 idf = idf_de(total_notas, len(tf))
@@ -772,7 +971,7 @@ class Indice:
                     cubiertas.setdefault(n, set()).add(i)
         secciones_de = {}
         for s, puntaje in por_seccion.items():
-            secciones_de.setdefault(self.secciones[s][0], []).append((puntaje, s))
+            secciones_de.setdefault(self.note_of(s), []).append((puntaje, s))
         texto = {}
         for n in set(secciones_de) | set(por_ficha):
             lista = sorted(secciones_de.get(n, ()), reverse=True)
@@ -1036,10 +1235,10 @@ class Indice:
         return ""
 
     def notas_con(self, palabra):
-        return {self.secciones[s][0] for s, _ in self.post.get(palabra, ())} | {n for n, _ in self.fichas.get(palabra, ())}
+        return {self.note_of(s) for s, _ in self.post.get(palabra, ())} | {n for n, _ in self.fichas.get(palabra, ())}
 
     def corregir(self, consulta):
-        palabras = terminos(consulta)[:MAXIMO_TERMINOS]
+        palabras = self.query_terms(consulta)
         textuales = set(terminos(" ".join(a or b for a, b in RE_TEXTUAL.findall(consulta))))
         sugerencias = {}
         raras = {}
@@ -1057,10 +1256,15 @@ class Indice:
                                      and len(self.notas_con(p)) >= max(NOTAS_COMUN, VECES_MAS_COMUN * cuantas)]
                         if parecidas:
                             raras[palabra] = cuantas
-                elif not any(p in self.post or p in self.fichas or p in self.tarjetas or p in self.preguntas
-                             for p in self.expandir(palabra)):
+                elif not (found := [p for p in self.expandir(palabra) if p in self.post or p in self.fichas
+                                    or p in self.tarjetas or p in self.preguntas]):
                     parecidas = [p for p in difflib.get_close_matches(palabra, candidatas, SUGERENCIAS, PARECIDO_MINIMO)
                                  if distancia(palabra, p) <= DISTANCIA_ERRATA]
+                elif len(palabra) > LARGO_CORREGIBLE and all(p.startswith(palabra) for p in found):
+                    floor = max(NOTAS_COMUN, max(len(self.notas_con(p)) for p in found))
+                    parecidas = [p for p in difflib.get_close_matches(palabra, candidatas, NEAR_CANDIDATES, PARECIDO_MINIMO)
+                                 if not p.startswith(palabra) and distancia(palabra, p) == 1
+                                 and len(self.notas_con(p)) >= floor]
             if parecidas:
                 sugerencias[palabra] = parecidas[:SUGERENCIAS]
             nuevas.append(parecidas[0] if parecidas else palabra)
@@ -1074,6 +1278,7 @@ class Indice:
         grupos = set(grupos)
         return {n for n, nota in enumerate(self.notas) if nota["grupo"] in grupos}
 
+    @survives_damage(nothing_found)
     def buscar(self, consulta, maximo=8, grupos=None):
         comienzo = time.perf_counter()
         corregida, sugerencias, raras = self.corregir(consulta)
@@ -1142,6 +1347,7 @@ class Indice:
         a, b = mejor[2]
         return inicio + mejor[1], nucleo.fragmento(mejor[3].replace("**", ""), a, b, ANCHO_FRAGMENTO)
 
+    @survives_damage(nothing_about)
     def sobre(self, tema, grupos=None, memoria=None):
         comienzo = time.perf_counter()
         permitidas = self.permitidas(grupos)
@@ -1166,8 +1372,11 @@ class Indice:
         candidatos = self.lineas_candidatas(final, secciones_de, mapa, rareza)
         juntas = min(necesarias, max((c[1] for c in candidatos), default=0))
         sin_preguntas = {**final, **sin_tarjeta}
-        juntas_sin_preguntas = juntas if sin_preguntas == final else min(necesarias, max(
-            (c[1] for c in self.lineas_candidatas(sin_preguntas, secciones_de, mapa, rareza)), default=0))
+        plain = candidatos if sin_preguntas == final else self.lineas_candidatas(sin_preguntas, secciones_de, mapa, rareza)
+        juntas_sin_preguntas = juntas if plain is candidatos else min(necesarias, max((c[1] for c in plain), default=0))
+        weak = self.weak_terms(palabras)
+        strong = juntas_sin_preguntas if not weak else min(juntas_sin_preguntas, max(
+            (len(self.coincidencias(c[3], mapa)[0] - weak) for c in plain), default=0))
         vara = {}
         if juntas < necesarias:
             for n, cuantas, *_ in candidatos:
@@ -1236,6 +1445,7 @@ class Indice:
             "casi": len(casi),
             "juntas": juntas,
             "juntasSinPreguntas": juntas_sin_preguntas,
+            "strongTogether": strong,
             "aproximado": juntas < necesarias,
             "grupos": [{"clave": clave, "nombre": nombre, "notas": por_tipo[clave]}
                        for clave, nombre, _ in TIPOS if por_tipo[clave]],
@@ -1284,6 +1494,11 @@ class Indice:
                 continue
             salida.append({"archivo": memoria.aprendido.corto(b), "ruta": semilla, "linea": None, "abrir": ruta})
         return salida
+
+    def weak_terms(self, words):
+        common = max(COMMON_FLOOR, COMMON_SHARE * len(self.secciones))
+        return {i for i, word in enumerate(words)
+                if len(self.post.get(word, ())) > common or (word.isdigit() and len(word) < 3)}
 
     def lineas_candidatas(self, final, secciones_de, mapa, rareza=()):
         salida = []
@@ -1349,11 +1564,11 @@ class Indice:
         return inicio + texto.rstrip().count("\n")
 
     def fin_de_bloque(self, s):
-        n = self.secciones[s][0]
+        n = self.note_of(s)
         nivel = self.niveles[s]
         fin = self.fin_propio(s)
         t = s + 1
-        while nivel and t < len(self.secciones) and self.secciones[t][0] == n and self.niveles[t] > nivel:
+        while nivel and t < len(self.secciones) and self.note_of(t) == n and self.niveles[t] > nivel:
             fin = self.fin_propio(t)
             t += 1
         return fin
@@ -1419,20 +1634,44 @@ def llave_del_indice():
     return VERSION_INDICE, programa, nucleo.huella(extras), tuple(cabeza_git(r) for r in medico.repos_conocidos())
 
 
-def indice_guardado(ruta, llave, viejo=False):
-    try:
-        with open(ruta, encoding="utf-8") as archivo:
-            cabeza = json.loads(archivo.readline())
-            if not isinstance(cabeza, dict):
+def short_key(key):
+    rest = json.dumps(key[2:], ensure_ascii=False).encode("utf-8", "surrogatepass")
+    return key[:2] + [hashlib.sha256(rest).hexdigest()] if key else key
+
+
+def read_header(ruta):
+    summary = parse_header(ruta)
+    if summary is None or not search_store.valid_name(ruta.parent, summary.get("store")):
+        return None
+    return summary
+
+
+def parse_header(ruta):
+    with open(ruta, encoding="utf-8") as archivo:
+        cabeza = json.loads(archivo.readline())
+    return cabeza if isinstance(cabeza, dict) else None
+
+
+def indice_guardado(ruta, llave, viejo=False, current=None):
+    for _ in range(2):
+        try:
+            cabeza = read_header(ruta)
+            if cabeza is None:
                 return None
             edad = time.time() - cabeza.get("hecho", 0)
-            vale = cabeza.get("llave") == llave and 0 <= edad < VIDA_INDICE
+            vale = cabeza.get("llave") == short_key(llave) and 0 <= edad < VIDA_INDICE
             sirve = viejo and isinstance(cabeza.get("llave"), list) and cabeza["llave"][:2] == llave[:2] and edad >= 0
             if not (vale or sirve):
                 return None
-            return Indice.de_datos(json.loads(archivo.read()))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
+            if current is not None and current.store is not None and current.store.path.name == cabeza["store"]:
+                indice = current
+            else:
+                indice = Indice.from_store(ruta.parent, cabeza["store"])
+            indice.viejo = not vale
+            return indice
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+            continue
+    return None
 
 
 def ruta_del_indice():
@@ -1461,13 +1700,18 @@ def tomar_marca(marca):
     return False
 
 
+def store_mark():
+    return nucleo.firma(ruta_del_indice())
+
+
 def rearmar_de_fondo(ruta):
     marca = ruta.parent / REARMANDO
     if not tomar_marca(marca):
         return False
     try:
+        import configuracion
         import procesos
-        procesos.lanzar_de_fondo([sys.executable, os.path.abspath(__file__), "--rearmar"])
+        procesos.lanzar_de_fondo([sys.executable, os.path.abspath(__file__), "--rearmar"], env=configuracion.entorno())
     except OSError:
         return False
     return True
@@ -1490,47 +1734,86 @@ def base_del_indice(llave):
 
 def notas_sin_leer(ruta, base, indice, ahora=None):
     try:
-        with open(ruta, encoding="utf-8") as archivo:
-            cabeza = json.loads(archivo.readline())
-            if not isinstance(cabeza, dict) or cabeza.get("base") != base or cabeza.get("notas", 0) <= len(indice.notas):
-                return []
-            if (time.time() if ahora is None else ahora) - cabeza.get("hecho", 0) >= AGUANTE_ENCOGIDO:
-                return []
-            viejas = [n["ruta"] for n in json.loads(archivo.read())["notas"]]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        cabeza = read_header(ruta)
+        if cabeza is None or cabeza.get("base") != base or cabeza.get("notas", 0) <= len(indice.notas):
+            return []
+        if (time.time() if ahora is None else ahora) - cabeza.get("hecho", 0) >= AGUANTE_ENCOGIDO:
+            return []
+        store = search_store.Store(ruta.parent / cabeza["store"])
+        try:
+            viejas = json.loads(store.meta("routes"))
+        finally:
+            store.close()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
         return []
     hoy = {nucleo.normalizar(n["ruta"]) for n in indice.notas}
     return [r for r in viejas if nucleo.normalizar(r) not in hoy
             and (os.path.exists(r) or not os.path.isdir(os.path.dirname(r)))]
 
 
-def desde_disco(guardado=True, esperar=True, hasta=None):
+def publish_index(header, key, base, index):
+    name = index.publish(header.parent)
+    summary = {"llave": short_key(key), "hecho": time.time(), "notas": len(index.notas), "base": base,
+               "store": name}
+    try:
+        escribir_atomico(header, f"{json.dumps(summary, ensure_ascii=False)}\n")
+    except (OSError, ValueError):
+        search_store.discard(header.parent / name)
+        raise
+    search_store.clean(header.parent, name)
+    for leftover in (INDICE_VIEJO, OLD_JSON_INDEX):
+        with contextlib.suppress(OSError):
+            (header.parent / leftover).unlink(missing_ok=True)
+
+
+def rebuild(header, key, persist):
+    brain = nucleo.desde_disco()
+    paths, code_missing = code_table(header.parent) if persist else (..., False)
+    index = Indice(brain, avisos_del_medico(brain), paths)
+    base = base_del_indice(key)
+    if not persist or notas_sin_leer(header, base, index):
+        return index
+    try:
+        permisos.crear(header.parent)
+        publish_index(header, key, base, index)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        import hooks_comun
+        hooks_comun.fallo()
+        nucleo.avisar(f"no pude guardar el índice de búsqueda ({error}); se va a rearmar la próxima vez")
+        return index
+    _formas_de.clear()
+    if code_missing:
+        rearmar_de_fondo(header)
+    return indice_guardado(header, key) or index
+
+
+def desde_disco(guardado=True, esperar=True, hasta=None, current=None):
     ruta = ruta_del_indice()
-    llave = json.loads(json.dumps(llave_del_indice())) if guardado else None
-    indice = indice_guardado(ruta, llave) if guardado else None
+    if not guardado:
+        return rebuild(ruta, None, False)
+    llave = json.loads(json.dumps(llave_del_indice()))
+    indice = indice_guardado(ruta, llave, current=current)
     if indice is not None:
         return indice
-    if guardado and not esperar:
-        indice = indice_guardado(ruta, llave, viejo=True)
+    if not esperar:
+        indice = indice_guardado(ruta, llave, viejo=True, current=current)
         rearmar_de_fondo(ruta)
+        return indice if indice is not None else esperar_indice(ruta, llave, hasta)
+    try:
+        permisos.crear(ruta.parent)
+    except OSError:
+        pass
+    lock = search_store.acquire(ruta.parent)
+    if lock is None:
+        indice = indice_guardado(ruta, llave, viejo=True, current=current)
         if indice is not None:
-            indice.viejo = True
             return indice
-        return esperar_indice(ruta, llave, hasta)
-    cerebro = nucleo.desde_disco()
-    indice = Indice(cerebro, avisos_del_medico(cerebro))
-    base = base_del_indice(llave)
-    if guardado and not notas_sin_leer(ruta, base, indice):
-        cabeza = json.dumps({"llave": llave, "hecho": time.time(), "notas": len(indice.notas), "base": base},
-                            ensure_ascii=False)
-        cuerpo = json.dumps(indice.a_datos(), ensure_ascii=False, separators=(",", ":"))
-        try:
-            permisos.crear(ruta.parent)
-            escribir_atomico(ruta, f"{cabeza}\n{cuerpo}")
-            (ruta.parent / INDICE_VIEJO).unlink(missing_ok=True)
-        except (OSError, ValueError):
-            pass
-    return indice
+        lock = search_store.acquire(ruta.parent, REBUILD_WAIT)
+    try:
+        return indice_guardado(ruta, llave, current=current) or rebuild(ruta, llave, True)
+    finally:
+        if lock is not None:
+            search_store.release(lock)
 
 
 def texto_correccion(resultado):
@@ -1722,7 +2005,9 @@ def main(consulta, sobre=False, todo=False, maximo=8):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--rearmar"]:
+    CODE_WALK_SECONDS = BACKGROUND_WALK_SECONDS
     try:
         desde_disco()
+        code_table(ruta_del_indice().parent)
     finally:
         (ruta_del_indice().parent / REARMANDO).unlink(missing_ok=True)

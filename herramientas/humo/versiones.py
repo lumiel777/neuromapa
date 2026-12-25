@@ -80,6 +80,20 @@ def revisar_historial(t):
                codigo == 0 and "se borró de historial-prueba.md. Lo que decía:" in dicho and dato in dicho
                and "Hoy no está en ninguna nota." in dicho
                and f'show {borrado.get("hash")}^:"historial-prueba.md"' in dicho, dicho)
+        real_run = historial.procesos.correr
+
+        def slow(order, **options):
+            if "log" in order:
+                raise subprocess.TimeoutExpired(order, 1)
+            return real_run(order, **options)
+
+        historial.procesos.correr = slow
+        try:
+            slow_code, slow_said = salida_de(historial.main, "no existe este texto")
+        finally:
+            historial.procesos.correr = real_run
+        probar("si git no contesta a tiempo, --historial lo dice en vez de afirmar que el texto no aparece",
+               slow_code == 1 and "no contestó a tiempo" in slow_said and "no aparece" not in slow_said, slow_said)
         probar("la versión de antes se puede leer entera",
                dato in historial.contenido(carpeta, f'{borrado.get("hash")}^', "historial-prueba.md"), borrado)
         cuantas = len(historial.versiones(carpeta))
@@ -266,11 +280,130 @@ def revisar_historial(t):
         shutil.rmtree(memoria / ".privado", ignore_errors=True)
 
 
+def check_note_history_route(t):
+    seccion("Pestaña Historial de la nota (ruta /historial-nota, solo lectura)")
+    import urllib.parse
+    from humo.en_vivo import pedir
+    historial = importlib.import_module("historial")
+    if not historial.hay_git():
+        saltear("historial de una nota: sin git en el PATH, salteado")
+        return
+    memoria = t / "memoria"
+    note = memoria / "historial-ruta.md"
+    other = memoria / "historial-otra.md"
+    outside = t / "ideas" / "historial-afuera.md"
+    ignored = memoria / "historial-ignorada.md"
+    hidden = memoria / ".historial-oculta" / "nota.md"
+    ignore_file = memoria / ".neuromapaignore"
+    texts = ["# Ruta\n\nUno.\n", "# Ruta\n\nUno.\nDos.\n", "# Ruta\n\nUno cambiado.\nDos.\nTres.\n"]
+    folder = str(memoria.resolve())
+    started = False
+    try:
+        for text in texts:
+            note.write_text(text, encoding="utf-8", newline="\n")
+            historial.guardar()
+        other.write_text("# Otra\n\nSolo esta cambia.\n", encoding="utf-8", newline="\n")
+        outside.write_text("# Afuera\n", encoding="utf-8", newline="\n")
+        ignored.write_text("# Ignorada\n\nUno.\n", encoding="utf-8", newline="\n")
+        hidden.parent.mkdir(exist_ok=True)
+        hidden.write_text("# Oculta\n\nUno.\n", encoding="utf-8", newline="\n")
+        ignore_file.write_text("historial-ignorada.md\n", encoding="utf-8", newline="\n")
+        historial.guardar()
+        other_hash = (historial.git(folder, "log", "-1", "--format=%H") or "").strip()
+        servidor.armar_indice()
+        web = servidor.Servidor(("127.0.0.1", 0), servidor.Manejador)
+        port = web.server_address[1]
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        started = True
+        route = "/historial-nota?nota=" + urllib.parse.quote(str(note.resolve()), safe="")
+        status, body, _ = pedir(port, route)
+        data = json.loads(body) if status == 200 else {}
+        versions = data.get("versiones", [])
+        probar("con 3 versiones guardadas de una nota, la ruta lista 3 (la más nueva primero), con fecha, hash corto y "
+               "líneas más y menos", status == 200 and len(versions) == 3 and all(
+                   re.fullmatch(r"[0-9a-f]{7}", v["hash"]) and v["t"] > 0 for v in versions)
+               and (versions[0]["mas"], versions[0]["menos"]) == (2, 1) and (versions[2]["mas"], versions[2]["menos"]) == (3, 0),
+               (status, body[:300]))
+        short = [v["hash"] for v in versions]
+        status, body, _ = pedir(port, route + f"&version={short[2]}&modo=texto")
+        first = json.loads(body) if status == 200 else {}
+        status, body, _ = pedir(port, route + f"&version={short[0]}&modo=texto")
+        last = json.loads(body) if status == 200 else {}
+        status, body, _ = pedir(port, route + f"&version={short[0]}&modo=diff")
+        changes = json.loads(body) if status == 200 else {}
+        probar("pidiendo una versión devuelve el texto que tenía entonces y, en modo diff, los cambios contra la anterior",
+               first.get("texto") == texts[0] and last.get("texto") == texts[2] and "+Tres." in changes.get("texto", "")
+               and "-Uno." in changes.get("texto", "") and "+Uno cambiado." in changes.get("texto", ""),
+               (first, last, changes))
+        status, body, _ = pedir(port, route + f"&version={short[2]}&modo=diff")
+        probar("el diff de la primera versión muestra la nota entera como agregada",
+               status == 200 and "+Uno." in json.loads(body).get("texto", ""), (status, body[:200]))
+        status, body, _ = pedir(port, route, cabeceras={"X-Cerebro-Clave": None})
+        probar("sin la clave, la ruta da 403", status == 403, status)
+        status, _, _ = pedir(port, route, host=f"evil.example:{port}")
+        probar("con un Host ajeno, la ruta da 403", status == 403, status)
+        rejected = {}
+        cases = {
+            "nota inexistente": "/historial-nota?nota=" + urllib.parse.quote(str(memoria / "no-existe.md"), safe=""),
+            "ruta inventada": "/historial-nota?nota=" + urllib.parse.quote("/etc/passwd", safe=""),
+            "con ..": "/historial-nota?nota=" + urllib.parse.quote(str(memoria / ".." / "config.json"), safe=""),
+            "nota ignorada por .neuromapaignore": "/historial-nota?nota=" + urllib.parse.quote(str(ignored.resolve()), safe=""),
+            "nota en carpeta oculta": "/historial-nota?nota=" + urllib.parse.quote(str(hidden.resolve()), safe=""),
+            "nota sin valor": "/historial-nota?nota=",
+            "hash que no es hex": route + "&version=zzzzzzzz&modo=texto",
+            "hash con guion": route + "&version=--output=x&modo=texto",
+            "hash con opcion": route + "&version=-p&modo=texto",
+            "hash demasiado corto": route + "&version=abc&modo=texto",
+            "hash de otro archivo": route + f"&version={other_hash[:10]}&modo=texto",
+            "hash que no existe": route + "&version=0123456789abcdef&modo=texto",
+            "modo raro": route + f"&version={short[0]}&modo=--stat",
+        }
+        for name, camino in cases.items():
+            status, body, _ = pedir(port, camino)
+            rejected[name] = (status, body[:160].decode("utf-8", "replace"))
+        probar("nota inexistente, ignorada u oculta, ruta inventada, «..», hash que no es hex o con guion y hash de otro archivo se rechazan "
+               "(400/404) sin traza ni texto de la nota", all(
+                   s in (400, 404) and "Traceback" not in b and "Uno" not in b and ".py" not in b
+                   for s, b in rejected.values()), rejected)
+        status, body, _ = pedir(port, "/historial-nota?nota=" + urllib.parse.quote(str(outside.resolve()), safe=""))
+        probar("una nota del mapa que no está en el historial contesta sin versiones, sin error",
+               status in (200, 404) and not json.loads(body).get("versiones"), (status, body[:160]))
+    finally:
+        if started:
+            web.shutdown()
+            web.server_close()
+        for ruta in (note, other, outside, ignored, ignore_file):
+            if ruta.exists():
+                ruta.unlink()
+        shutil.rmtree(hidden.parent, ignore_errors=True)
+    page = (CARPETA / "pagina" / "02-busqueda-y-panel.js").read_text(encoding="utf-8")
+    template = (CARPETA / "plantilla.html").read_text(encoding="utf-8")
+    probar("la pestaña Historial solo pide algo al abrirla y se esconde sin servidor, en modo anónimo y en la copia sin notas; "
+           "el contenido va con textContent",
+           re.search(r"function prepareHistory.*?location\.protocol.*?presenta\.anonimo.*?DATOS\.compartido", page, re.S)
+           is not None and "'toggle'" in page and "innerHTML" not in page[page.index("function setHistoryStatus"):
+                                                                          page.index("function abrirPanel")]
+           and re.search(r'id="panel-historial"[^>]*\bhidden\b', template) is not None)
+
+
 def revisar_vigencia(t):
     seccion("Qué dato cambió y cuándo (--cambios y el aviso de --sobre)")
     historial = importlib.import_module("historial")
     vigencia = importlib.import_module("vigencia")
     buscador = importlib.import_module("buscador")
+    saved = vigencia.versiones_con_archivos, vigencia.cambios_de
+    asked = []
+    vigencia.versiones_con_archivos = lambda folder: [{"archivos": {"Sub/Note.md": ""}}]
+    vigencia.cambios_de = lambda folder, path, versions, top: asked.append(path) or {"eventos": []}
+    try:
+        nested = t / "vigencia-subcarpeta"
+        (nested / "Sub").mkdir(parents=True, exist_ok=True)
+        (nested / "Sub" / "Note.md").write_text("# Nota\n", encoding="utf-8")
+        vigencia.vigentes(str(nested / "Sub" / "Note.md"), [str(nested)], {})
+    finally:
+        vigencia.versiones_con_archivos, vigencia.cambios_de = saved
+    probar("una nota en una subcarpeta de la memoria se reconoce en el historial (antes, en Windows, nunca coincidía y la "
+           "pista no decía qué había cambiado)", asked == ["Sub/Note.md"], asked)
     if not historial.hay_git():
         saltear("qué dato cambió y cuándo: sin git en el PATH, salteado")
         return

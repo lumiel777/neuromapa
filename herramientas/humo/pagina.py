@@ -544,7 +544,13 @@ def revisar_js(t, html):
                       " { t: ahora, e: 'post' }, ev('c1', -500), ev('c1', -490), ev('c2', -400), ev('c3', -300), ev('c4', -200),\n"
                       " ev('c5', -100), ev('c6', -50), ev('c3', -20)].forEach(x => anotarRio(x, false));\n"
                       "const r = carrilesRio(rio.eventos, ahora);\n"
-                      "console.log(JSON.stringify({ guardados: rio.eventos.length, vistos: r.vistos.length, carriles: r.carriles,\n"
+                      "const before = rio.eventos.length;\n"
+                      "rio.eventos.slice().forEach(x => anotarRio(Object.assign({}, x), false));\n"
+                      "const repeated = rio.eventos.length - before;\n"
+                      "anotarRio(ev('c7', -60), false);\n"
+                      "const inOrder = rio.eventos.every((x, i) => !i || rio.eventos[i - 1].t <= x.t);\n"
+                      "rio.eventos.splice(rio.eventos.findIndex(x => x.s === 'c7'), 1);\n"
+                      "console.log(JSON.stringify({ repeated, inOrder, guardados: rio.eventos.length, vistos: r.vistos.length, carriles: r.carriles,\n"
                       "  vacio: carrilesRio([], ahora).carriles }));\n", encoding="utf-8", newline="\n")
     r = subprocess.run(["node", str(prueba)], capture_output=True, text=True, encoding="utf-8", timeout=120)
     try:
@@ -554,7 +560,8 @@ def revisar_js(t, html):
     probar("el río del tiempo muestra los últimos 10 minutos: un carril por chat (los 5 que se movieron más recién, en el "
            "orden en que aparecieron), sin lo que empieza (pre), sin la repetición del día y sin lo que no tiene chat; "
            "lo escucha en vivo y al abrir, y se esconde en pantallas chicas y en el modo cine",
-           salida == {"guardados": 9, "vistos": 8, "carriles": ["c2", "c3", "c4", "c5", "c6"], "vacio": []}
+           salida == {"repeated": 0, "inOrder": True, "guardados": 9, "vistos": 8, "carriles": ["c2", "c3", "c4", "c5", "c6"],
+                      "vacio": []}
            and "anotarRio(ev, true)" in html and "lista.forEach(ev => anotarRio(ev, false))" in html
            and ".contador, .eeg, .rio { display: none; }" in html and "body.cine .rio" in html, salida)
     tipos = set(re.findall(r"tipo: '(\w+)'", html))
@@ -581,3 +588,138 @@ def revisar_js(t, html):
            and "const texto = l.anatomico.toUpperCase();" in html
            and "item(punto(g ? g.color : 'var(--texto-3)'), l.anatomico, publico('texto', l, textoDelLobulo(l)), '')" in html,
            salida)
+    check_page_fixes(carpeta, html)
+
+
+def run_node(folder, name, code):
+    script = folder / name
+    script.write_text(code, encoding="utf-8", newline="\n")
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return r.stdout + r.stderr[:300]
+
+
+def piece(html, pattern):
+    found = re.search(pattern, html, re.S | re.M)
+    return found.group(0) if found else ""
+
+
+def check_page_fixes(folder, html):
+    normalizer = piece(html, r"^  const normalizar = .*?$")
+    mapped = piece(html, r"^  function normalizarConMapa\(s\) \{.*?^  \}\n")
+    offsets = piece(html, r"^  const foldedWidths = .*?^  function sourceIndex\(text, target\) \{.*?^  \}\n")
+    out = run_node(folder, "offsets.js", normalizer + "\n" + mapped + offsets
+                   + "const texts = ['Riego ÁÉÍ ñandú\\\\x', 'ﬁn ½ Ⅸ İstanbul ΟΔΟΣ 🙂 cafe\\u0301 fin', '한글 ｗｉｄｅ ™ x', ''];\n"
+                   "let bad = [];\n"
+                   "for (const s of texts) {\n"
+                   "  const { out, mapa } = normalizarConMapa(s);\n"
+                   "  if (out.length !== normalizar(s).length) bad.push(['largo', s]);\n"
+                   "  for (let k = 0; k <= out.length; k++) if (sourceIndex(s, k) !== (k < mapa.length ? mapa[k] : s.length)) bad.push([s, k]);\n"
+                   "}\n"
+                   "console.log(JSON.stringify(bad));\n")
+    probar("el pedacito de texto bajo cada resultado sale de la nota ya normalizada y cae en el mismo lugar que antes, "
+           "también con acentos, ligaduras y emojis", out == [], out)
+    calls = piece(html, r"^    const callKey = .*?^    function dropFinishedCalls\(events, keepUnseen\) \{.*?^    \}\n")
+    out = run_node(folder, "calls.js", "const chats = new Map();\n" + calls
+                   + "const chat = (id, keys) => chats.set(id, { id, actual: 'lee', enCurso: new Map(keys.map(k => [k, {}])) });\n"
+                   "const run = keepUnseen => { chats.clear(); chat('a', ['1', '2', '3']); chat('b', ['4']); chat('c', ['|leer|x.md']);\n"
+                   "  dropFinishedCalls([{ s: 'a', e: 'pre', id: '1' }, { s: 'a', e: 'pre', id: '2' }, { s: 'a', id: '2' },\n"
+                   "    { s: 'b', e: 'fin' }, { s: 'c', e: 'pre', k: 'leer', f: 'x.md' }, { s: 'c', e: 'post', k: 'leer', f: 'x.md' }], keepUnseen);\n"
+                   "  return [...chats.values()].map(c => [[...c.enCurso.keys()], c.actual]); };\n"
+                   "const idle = () => { chats.clear(); chat('d', []); dropFinishedCalls([], false); return chats.get('d').actual; };\n"
+                   "const now = Date.now() / 1000;\n"
+                   "const older = () => { chats.clear(); const starts = { long: now - 100, lost: now - 700, inside: now - 10 };\n"
+                   "  chats.set('e', { id: 'e', actual: 'lee', enCurso: new Map(Object.entries(starts).map(([k, t]) => [k, { t }])) });\n"
+                   "  dropFinishedCalls([{ s: 'z', t: now - 30 }], false); return [...chats.get('e').enCurso.keys()]; };\n"
+                   "console.log(JSON.stringify([run(false), run(true), idle(), older()]));\n")
+    probar("al reconectar, un chat solo sigue «ocupado» con lo que de verdad sigue corriendo (antes, un aviso de fin "
+           "perdido en un corte lo dejaba trabajando 10 minutos); al volver de «Repetir el día» se cierra solo lo que "
+           "llegó terminado, y a un chat al que no se le cierra nada no se le borra lo que está haciendo",
+           out[:3] == [[[["1"], "lee"], [[], ""], [[], ""]], [[["1", "3"], "lee"], [[], ""], [[], ""]], "lee"], out)
+    probar("al reconectar, una llamada larga que empezó antes de lo que manda el servidor no se da por terminada, salvo "
+           "que lleve más de 10 minutos; la que tendría que venir en la lista y no viene, sí", out[3:] == [["long"]], out)
+    clean = piece(html, r"^    const CAMPOS_TEXTO = .*?^    function eventoSano\(ev\) \{.*?^    \}\n")
+    out = run_node(folder, "page_fields.js", clean
+                   + "const bad = eventoSano({ t: 1, to: 'x', otro: 7, repite: 'si', demo: 1 });\n"
+                   "const good = eventoSano({ t: 1, to: 5, otro: { s: 'a' }, repite: true, demo: true });\n"
+                   "console.log(JSON.stringify([Object.keys(bad), Object.keys(good).sort()]));\n")
+    probar("un evento con la hora original, el otro editor o las marcas de repetición de otro tipo llega sin esos campos, "
+           "y con ellos bien puestos no los pierde", out == [["t"], ["demo", "otro", "repite", "t", "to"]], out)
+
+
+def check_claude_context(t, html):
+    seccion("Copiar para Claude y Solo problemas")
+    if shutil.which("node") is None or not html:
+        saltear("sin node en el PATH (o sin página), salteado")
+        return
+    pedazo = re.search(r"(?m)^  const MAX_LINKS_FOR_CLAUDE = .*?^  function buildClaudeContext\(n\) \{.*?\n  \}\n", html, re.S)
+    pedazo2 = re.search(r"(?m)^  const hasActiveWarning = .*?^  function nodesWithProblemsAndNeighbors\(\) \{.*?" + chr(10) + r"  \}" + chr(10), html, re.S)
+    molde = (Path(__file__).parent / "claude_context_prueba.js").read_text(encoding="utf-8")
+    prueba = t / "js" / "claude_context.js"
+    prueba.parent.mkdir(exist_ok=True)
+    prueba.write_text(molde.replace("/*EXTRAIDO*/", pedazo.group(0) if pedazo else "")
+                                       .replace("/*EXTRAIDO2*/", pedazo2.group(0) if pedazo2 else ""), encoding="utf-8", newline="\n")
+    r = subprocess.run(["node", str(prueba)], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    try:
+        salida = json.loads(r.stdout)
+    except ValueError:
+        salida = r.stdout + r.stderr[:300]
+    esperado = (isinstance(salida, dict) and salida["cabeza"][0] == "## Nota secreta" and salida["n"] == 15
+                and "Enlace [[…]]" in salida["primera"] and "Aprendida" in salida["segunda"] and "Parecida" in salida["tercera"]
+                and salida["archivos"] == ["- `src/uno.py`", "- `src/dos.cs`"] and len(salida["aviso"]) == 1
+                and "(15 de 22" in salida["cuenta"] and salida["anonimo"] == "" and not salida["fugas"]
+                and salida["trozoFence"] == ["## Titulo con saltos", "Ruta: ```a``b`c.md```"])
+    probar("«Copiar para Claude» arma el Markdown (título, ruta, 15 conexiones de las más fuertes a las más flojas, archivos "
+           "sin repetir y avisos del médico) y en modo anónimo no devuelve nada", esperado, salida)
+    probar("«Solo problemas» deja la nota con aviso y sus vecinas, sin la lejana, y conserva el origen de la vista local y la "
+           "nota seleccionada aunque no tengan avisos; está apagado de entrada",
+           isinstance(salida, dict) and salida["sinLocal"] == "AB" and salida["conLocal"] == "ABD" and salida["conSeleccion"] == "ABC"
+           and 'id="solo-problemas"' in html and 'aria-checked="false"' in html.split('id="solo-problemas"')[1][:80]
+           and 'id="copiar-para-claude"' in html, salida)
+
+
+def check_similar_top(t, html):
+    seccion("Las «Parecida» de más no se dibujan en la vista general")
+    if shutil.which("node") is None or not html:
+        saltear("sin node en el PATH (o sin página), salteado")
+        return
+    snippet = re.search(r"const SIMILAR_TOP = .*?\n  \}\)\(\);\n", html, re.S)
+    nodes = [{"id": i, "salientes": [], "entrantes": []} for i in range(6)]
+    pairs = [(0, 1, 0.9), (0, 2, 0.8), (0, 3, 0.7), (0, 4, 0.6), (0, 5, 0.5), (4, 1, 0.99), (4, 2, 0.98), (4, 3, 0.97)]
+    setup = ("const nodos = " + json.dumps(nodes) + "; const aristas = [];\n"
+             "for (const [a, b, s] of " + json.dumps(pairs) + ") { const l = { source: nodos[a], target: nodos[b], "
+             "clase: 'parecida', datos: { puntaje: s } }; aristas.push(l); nodos[a].salientes.push(l); "
+             "nodos[b].entrantes.push(l); }\n"
+             "const e = { source: nodos[4], target: nodos[5], clase: 'enlace', datos: null }; aristas.push(e);\n")
+    test = t / "js" / "similar_top.js"
+    test.parent.mkdir(exist_ok=True)
+    test.write_text(setup + (snippet.group(0) if snippet else "") + "\n"
+                    "console.log(JSON.stringify(aristas.map(l => !!l._extra)));\n", encoding="utf-8", newline="\n")
+    r = subprocess.run(["node", str(test)], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = r.stdout + r.stderr[:300]
+    probar("de las «Parecida», cada nota deja a la vista sus 3 más parecidas y las demás quedan para el foco (la 0-4 no "
+           "está entre las 3 mejores de ninguna de las dos; la 0-5 sí, de la 5); las otras clases no se tocan",
+           out == [False, False, False, True, False, False, False, False, False]
+           and "if (!l._extra) (visiblesPorClase" in html, out)
+    snippet = re.search(r"const CROSS_MENTION_TOP = .*?\n  \}\)\(\);\n", html, re.S)
+    nodes = [{"id": i, "grupo": "b" if i == 0 else "a", "salientes": [], "entrantes": []} for i in range(7)]
+    pairs = [(1, 0), (2, 0), (3, 0), (4, 0), (5, 6)]
+    setup = ("const nodos = " + json.dumps(nodes) + "; const aristas = [];\n"
+             "for (const [a, b] of " + json.dumps(pairs) + ") aristas.push({ source: nodos[a], target: nodos[b], "
+             "clase: 'mencion', datos: null });\n")
+    test.write_text(setup + (snippet.group(0) if snippet else "") + "\n"
+                    "console.log(JSON.stringify(aristas.map(l => !!l._extra)));\n", encoding="utf-8", newline="\n")
+    r = subprocess.run(["node", str(test)], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = r.stdout + r.stderr[:300]
+    probar("una nota nombrada desde otro grupo por muchas deja a la vista solo 3 de esas «Mención» largas (las demás, "
+           "en el foco); las menciones dentro del mismo grupo no se tocan",
+           out == [False, False, False, True, False], out)
+

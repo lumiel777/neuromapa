@@ -478,7 +478,7 @@ def revisar_firmas(puerto, anotado):
     probar("/hola firma el desafío sin pedir la clave, y rechaza uno mal formado",
            estado == 200 and firmas.servidor_valido(servidor.clave(), desafio, json.loads(cuerpo).get("firma"))
            and raro == 400, (estado, raro))
-    camino = "/sobre?alcance=foco&q=login"
+    camino = firmas.unique_path("/sobre?alcance=foco&q=login")
     bien, _, _ = pedir(puerto, camino, cabeceras={"X-Cerebro-Clave": None,
                                                  "X-Cerebro-Firma": firmas.del_pedido(servidor.clave(), camino)})
     otro, _, _ = pedir(puerto, camino + "x", cabeceras={"X-Cerebro-Clave": None,
@@ -496,7 +496,7 @@ def revisar_firmas(puerto, anotado):
         guardado_aprendido.write_text(json.dumps({"version": aprender.VERSION}), encoding="utf-8")
     respuestas = []
     try:
-        for c in (camino, camino + "&sin=aprendido"):
+        for c in (firmas.unique_path(camino), firmas.unique_path(camino + "&sin=aprendido")):
             estado_c, cuerpo_c, _ = pedir(puerto, c, cabeceras={"X-Cerebro-Clave": None,
                                                              "X-Cerebro-Firma": firmas.del_pedido(servidor.clave(), c)})
             respuestas.append((estado_c, json.loads(cuerpo_c).get("sinAprendido") if estado_c == 200 else None))
@@ -550,3 +550,70 @@ def revisar_apagado():
             servidor.clientes[:] = [q for q in servidor.clientes if q is not pestana] + guardados
     probar("desde el plugin, se apaga solo cuando no queda ninguna pestaña, y no mientras haya una",
            sin_pestanas and siguio and despues, (sin_pestanas, siguio, despues))
+
+
+def check_busy_port_fallback(t):
+    seccion("Puerto ocupado por otro programa")
+    launcher = ("import sys; sys.path.insert(0, sys.argv[1]); import servidor; "
+                "servidor.PUERTOS = range(int(sys.argv[2]), int(sys.argv[2]) + int(sys.argv[3])); "
+                "sys.argv = ['servidor.py', '--sin-navegador']; sys.exit(servidor.main())")
+    announced = servidor.EN_VIVO / "servidor.json"
+
+    def occupy(count):
+        for _ in range(20):
+            first = socket.socket()
+            first.bind(("127.0.0.1", 0))
+            sockets = [first]
+            base = first.getsockname()[1]
+            try:
+                for offset in range(1, count):
+                    extra = socket.socket()
+                    sockets.append(extra)
+                    extra.bind(("127.0.0.1", base + offset))
+                return base, sockets
+            except OSError:
+                for held in sockets:
+                    held.close()
+        return None, []
+
+    def launch(base, span, wait=60):
+        process = subprocess.Popen([sys.executable, "-c", launcher, str(CARPETA), str(base), str(span)],
+                                   env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        timer = threading.Timer(wait, process.kill)
+        timer.start()
+        seen = []
+        try:
+            for line in process.stdout:
+                seen.append(line.rstrip())
+                if "Cerrá esta ventana" in line:
+                    break
+            written = servidor.leer_objeto_json(announced).get("puerto")
+        finally:
+            timer.cancel()
+            process.kill()
+            process.wait(10)
+            announced.unlink(missing_ok=True)
+        return seen, written, process.returncode
+
+    base, held = occupy(1)
+    try:
+        seen, written, _ = launch(base, 3)
+    finally:
+        for sock in held:
+            sock.close()
+    live = [line for line in seen if "Neuromapa en vivo" in line]
+    probar("si otro programa (que no es Neuromapa) ocupa el puerto, el servidor arranca en el vecino libre, anota ese "
+           "puerto en servidor.json, lo imprime en la dirección y no suelta ninguna traza",
+           written in (base + 1, base + 2) and len(live) == 1 and f":{written}/" in live[0]
+           and not any("Traceback" in line for line in seen), (base, written, seen[-4:]))
+    base, held = occupy(3)
+    try:
+        seen, written, code = launch(base, 3)
+    finally:
+        for sock in held:
+            sock.close()
+    probar("si no queda ningún puerto libre en el rango, el servidor lo dice en una línea clara y sale con error, sin traza "
+           "y sin anotar un puerto",
+           code == 1 and written is None and not any("Traceback" in line for line in seen)
+           and sum("No pude abrir" in line for line in seen) == 1, (code, written, seen[-4:]))

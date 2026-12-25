@@ -1,3 +1,5 @@
+[English](testing.md) | **Español**
+
 # Probar Neuromapa
 
 Gracias por probarlo antes que nadie. Lleva unos 20 minutos. Lo que más sirve es saber **dónde te trabaste** y **si
@@ -14,7 +16,7 @@ lo que dice sobre tus notas es cierto**.
 
 ## 1. Instalar
 
-Seguí solo el [README](../README.md), sin ayuda:
+Seguí solo el [README](../README.es.md), sin ayuda:
 
 ```
 claude plugin marketplace add lumiel777/neuromapa

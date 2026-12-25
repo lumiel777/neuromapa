@@ -115,6 +115,7 @@
   const nombreArchivo = r => String(r || '').split(/[\\/]/).pop();
   const normalizar = s => String(s == null ? '' : s).toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/\\/g, '/');
   const normRuta = p => String(p || '').normalize('NFC').replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase();
+  const compareSpanish = new Intl.Collator('es').compare;
   const nombreTipo = t => (TIPOS[t] && TIPOS[t].nombre) || t;
 
   const grupos = [];
@@ -237,6 +238,27 @@
     b.entrantes.push(l);
     if (!CLASES[d.clase].debil) { a.grado++; b.grado++; }
   });
+  const SIMILAR_TOP = 3;
+  (function markExtraSimilar() {
+    const score = l => l.datos && typeof l.datos.puntaje === 'number' ? l.datos.puntaje : 0;
+    const keep = new Set();
+    nodos.forEach(n => {
+      n.salientes.concat(n.entrantes).filter(l => l.clase === 'parecida')
+        .sort((x, y) => score(y) - score(x)).slice(0, SIMILAR_TOP).forEach(l => keep.add(l));
+    });
+    aristas.forEach(l => { if (l.clase === 'parecida' && !keep.has(l)) l._extra = true; });
+  })();
+  const CROSS_MENTION_TOP = 3;
+  (function markExtraCrossMentions() {
+    const cross = aristas.filter(l => l.clase === 'mencion' && l.source.grupo !== l.target.grupo);
+    const degree = new Map();
+    cross.forEach(l => [l.source, l.target].forEach(n => degree.set(n, (degree.get(n) || 0) + 1)));
+    const other = (l, n) => l.source === n ? l.target : l.source;
+    const top = new Map();
+    cross.forEach(l => [l.source, l.target].forEach(n => { if (!top.has(n)) top.set(n, []); top.get(n).push(l); }));
+    top.forEach((list, n) => top.set(n, new Set(list.sort((x, y) => degree.get(other(x, n)) - degree.get(other(y, n))).slice(0, CROSS_MENTION_TOP))));
+    cross.forEach(l => { if (!top.get(l.source).has(l) || !top.get(l.target).has(l)) l._extra = true; });
+  })();
   const nivelUso = w => w >= 0.6 ? 3 : w >= 0.35 ? 2 : w > 0 ? 1 : 0;
   function fundirAprendidas(lista) {
     lista.forEach(l => { l._mielina = 0; l._sobre = null; });
@@ -375,6 +397,8 @@
     ficha: 'Ficha incompleta',
     cifras: 'Cifras que no coinciden',
     tiempoRelativo: 'Fechas relativas',
+    vencida: 'Notas vencidas',
+    fechaInvalida: 'Fechas de vencimiento inválidas',
     claudeLargo: 'CLAUDE.md que se cortan',
     probadoOSinProbar: '¿Probado o sin probar?',
     repiteClaude: 'Repite CLAUDE.md',
@@ -467,7 +491,8 @@
     vista: 'grafo',
     d3: null,
     markedOk: null,
-    saludAbierta: null
+    saludAbierta: null,
+    onlyProblems: false
   };
   let nodosVisibles = [];
   let aristasVisibles = [];
@@ -729,6 +754,8 @@
     'medico-yaResuelto': ['Un problema anotado que quizás arregló un commit posterior.', ''],
     'medico-cifras': ['Una misma nota da dos números distintos para lo mismo.', ''],
     'medico-tiempoRelativo': ['Una nota de hace días dice «ayer» o «mañana» sin la fecha: ya no se sabe qué día era.', ''],
+    'medico-vencida': ['Una nota con vencimiento o expires cuya fecha ya pasó.', ''],
+    'medico-fechaInvalida': ['Una nota con vencimiento o expires cuya fecha no se entiende (se espera AAAA-MM-DD).', ''],
     'medico-claudeLargo': ['Un CLAUDE.md de subcarpeta tan largo que Claude Code lo corta y el final no llega.', ''],
     'medico-probadoOSinProbar': ['Una nota dice que algo está sin probar y otra, que ya se probó.', ''],
     'medico-memoriasParecidas': ['Dos memorias que hablan de lo mismo y ninguna nombra a la otra.', ''],
@@ -1060,6 +1087,21 @@
     return estado.gruposOn.has(n.grupo) && estado.proyectosOn.has(n.proyecto) && estado.tiposOn.has(n.tipo) && etiquetaVisible(n);
   }
 
+  const hasActiveWarning = n => n.problemas.some(p => p.tono === 'peligro' || p.tono === 'aviso' || p.tono === 'revisar');
+
+  function nodesWithProblemsAndNeighbors() {
+    const keep = new Set();
+    if (estado.local && porId.has(estado.local.id)) keep.add(porId.get(estado.local.id));
+    if (estado.seleccionado) keep.add(estado.seleccionado);
+    nodos.forEach(n => {
+      if (!hasActiveWarning(n) || !baseVisible(n)) return;
+      keep.add(n);
+      n.salientes.forEach(l => { if (estado.clasesOn.has(l.clase) && baseVisible(l.target)) keep.add(l.target); });
+      n.entrantes.forEach(l => { if (estado.clasesOn.has(l.clase) && baseVisible(l.source)) keep.add(l.source); });
+    });
+    return keep;
+  }
+
   function recalcularVisibles() {
     let permitido = null;
     if (estado.local && porId.has(estado.local.id)) {
@@ -1075,11 +1117,12 @@
         frontera = siguiente;
       }
     }
+    const onlyProblemsSet = estado.onlyProblems ? nodesWithProblemsAndNeighbors() : null;
     const nacer = graficoListo && completo() ? performance.now() : 0;
     nodosVisibles = [];
     nodos.forEach(n => {
       const antes = n._visible;
-      n._visible = permitido ? permitido.has(n) : baseVisible(n);
+      n._visible = (permitido ? permitido.has(n) : baseVisible(n)) && (!onlyProblemsSet || onlyProblemsSet.has(n));
       n._cuenta = 0;
       if (nacer && n._visible && antes === false) n._nace = nacer;
       if (n._visible) nodosVisibles.push(n);
@@ -1092,7 +1135,7 @@
       l._visible = estado.clasesOn.has(l.clase) && l.source._visible && l.target._visible;
       if (!l._visible) return;
       aristasVisibles.push(l);
-      (visiblesPorClase[l.clase] || (visiblesPorClase[l.clase] = [])).push(l);
+      if (!l._extra) (visiblesPorClase[l.clase] || (visiblesPorClase[l.clase] = [])).push(l);
       if (CLASES[l.clase].sinCuenta) return;
       aristasFuerza.push(l);
       l.source._cuenta++;
@@ -1110,6 +1153,7 @@
 
   function aplicarFiltros() {
     recalcularVisibles();
+    if (estado.onlyProblems && !nodosVisibles.length) aviso('Ninguna nota con avisos en esta vista.');
     recalcularAristasBusqueda();
     actualizarSimulacion();
     ordenarResultados();
@@ -1148,11 +1192,30 @@
 
   let indexado = false;
   let largoPromedio = 1;
+  function indexNote(n) {
+    if (!n._b) n._b = { titulo: normalizar(n.titulo), slug: normalizar(n.slug), ruta: normalizar(n.ruta), desc: normalizar(n.descripcion), texto: normalizar(n.texto) };
+  }
+
+  let indexingStarted = false;
+  function indexInBackground() {
+    if (indexingStarted || indexado || typeof requestIdleCallback !== 'function') return;
+    indexingStarted = true;
+    let next = 0;
+    const step = deadline => {
+      if (indexado) return;
+      do {
+        if (next < nodos.length) indexNote(nodos[next++]);
+      } while (next < nodos.length && deadline.timeRemaining() > 4);
+      if (next < nodos.length) requestIdleCallback(step, { timeout: 1000 });
+    };
+    requestIdleCallback(step, { timeout: 1000 });
+  }
+
   function indexar() {
     if (indexado) return;
     let suma = 0;
     nodos.forEach(n => {
-      n._b = { titulo: normalizar(n.titulo), slug: normalizar(n.slug), ruta: normalizar(n.ruta), desc: normalizar(n.descripcion), texto: normalizar(n.texto) };
+      indexNote(n);
       suma += n._b.texto.length;
     });
     largoPromedio = Math.max(1, suma / Math.max(1, nodos.length));

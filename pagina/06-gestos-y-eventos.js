@@ -48,6 +48,12 @@
     if (ahora - t < 6000) anim.escenaHasta = Math.max(anim.escenaHasta, t + 6000);
     programarCuadro();
   }
+  function pruneHits(now) {
+    const hits = brasas.golpes;
+    let i = 0;
+    while (i < hits.length && now - hits[i] > VENTANA_TOQUES) i += 2;
+    if (i) hits.splice(0, i);
+  }
   function elegirBrasas(ahora) {
     if (ahora - brasas.tElegir < 500) return;
     brasas.tElegir = ahora;
@@ -65,9 +71,7 @@
     lista.sort((a, b) => b._brasa.calor - a._brasa.calor);
     if (lista.length > HUELLAS) lista.length = HUELLAS;
     const g = brasas.golpes;
-    let i = 0;
-    while (i < g.length && ahora - g[i] > VENTANA_TOQUES) i += 2;
-    if (i) g.splice(0, i);
+    pruneHits(ahora);
     const rot = cerebro && cerebro.rotulos;
     if (!rot) return;
     if (!brasas.porLobulo || brasas.porLobulo.length !== rot.length * 2) brasas.porLobulo = new Float64Array(rot.length * 2);
@@ -1109,6 +1113,11 @@
       irSalud.disabled = activo;
       irSalud.title = activo ? 'Apagado en modo anónimo' : 'Ver el panel de salud: lo que encontró el médico de la memoria';
     }
+    if (activo && estado.onlyProblems) {
+      estado.onlyProblems = false;
+      $('#solo-problemas').setAttribute('aria-checked', 'false');
+      aplicarFiltros();
+    }
     if (activo) {
       if (buscador.value) { buscador.value = ''; actualizarBusqueda(''); }
       if (estado.saludAbierta) abrirSalud(null);
@@ -1160,6 +1169,7 @@
 
   function conectarEventos() {
     let temporizadorBusqueda = null;
+    buscador.addEventListener('focus', indexInBackground);
     buscador.addEventListener('input', () => {
       clearTimeout(temporizadorBusqueda);
       temporizadorBusqueda = setTimeout(() => actualizarBusqueda(buscador.value), 120);
@@ -1343,6 +1353,20 @@
       const ok = await copiar(unicas.join('\n'));
       aviso(ok ? 'Copié ' + unicas.length + (unicas.length === 1 ? ' ruta.' : ' rutas.') : 'No pude copiar.');
     });
+    const onlyProblems = $('#solo-problemas');
+    onlyProblems.hidden = !nodos.some(hasActiveWarning);
+    onlyProblems.addEventListener('click', () => {
+      estado.onlyProblems = !estado.onlyProblems;
+      onlyProblems.setAttribute('aria-checked', String(estado.onlyProblems));
+      aplicarFiltros();
+    });
+    $('#copiar-para-claude').addEventListener('click', async () => {
+      if (presenta.anonimo) { aviso('Apagado en modo anónimo.'); return; }
+      const texto = buildClaudeContext(estado.seleccionado);
+      if (!texto) return;
+      const ok = await copiar(texto);
+      aviso(ok ? 'Copiado.' : 'No pude copiar.');
+    });
     $('#ver-local').addEventListener('click', () => {
       const n = estado.seleccionado;
       if (!n) return;
@@ -1441,7 +1465,7 @@
       ['Sueño', 'si nadie lo usa por dos minutos se duerme y sueña con recorridos reales de los chats']
     ];
     function pintarAyuda() {
-      const punto = c => '<span class="punto" style="--c:' + c + '"></span>';
+      const punto = c => '<span class="punto" style="--c:' + esc(c) + '"></span>';
       const item = (antes, nombre, texto, clase) => '<li>' + antes + '<b' + (clase ? ' class="' + clase + '"' : '') + '>' + esc(nombre) + '</b><span>' + esc(texto) + '</span></li>';
       const lista = items => '<ul class="ayuda-lista">' + items.join('') + '</ul>';
       const lobulos = ANATOMIA.lobulos.map(l => {

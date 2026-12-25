@@ -65,7 +65,8 @@ def consolidar(carpeta=None, ahora=None, tanda=TANDA, segundos=SEGUNDOS, casa=No
     memoria.podar()
     memoria.hecho = ahora
     permisos.crear(carpeta)
-    escribir_atomico(carpeta / ARCHIVO, json.dumps(memoria.datos(), ensure_ascii=False, separators=(",", ":")))
+    archivos.backup_state_file(carpeta / ARCHIVO, now=ahora)
+    escribir_atomico(carpeta / ARCHIVO, json.dumps(pack_state(memoria.datos()), ensure_ascii=False, separators=(",", ":")))
     sigue = carpeta / SIGUE
     try:
         if completo:
@@ -150,7 +151,8 @@ def olvidar(carpeta, claves, ahora=None):
     ahora = time.time() if ahora is None else ahora
     quitados = memoria.olvidar_archivo(claves[0], ahora) if len(claves) == 1 else memoria.olvidar_par(*claves, ahora)
     permisos.crear(carpeta)
-    escribir_atomico(carpeta / ARCHIVO, json.dumps(memoria.datos(), ensure_ascii=False, separators=(",", ":")))
+    archivos.backup_state_file(carpeta / ARCHIVO, now=ahora)
+    escribir_atomico(carpeta / ARCHIVO, json.dumps(pack_state(memoria.datos()), ensure_ascii=False, separators=(",", ":")))
     return quitados
 
 

@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import copy
+import gc
 import gzip
 import http.client
 import http.server
@@ -229,6 +230,7 @@ def revisar_aislamiento(t):
         "cerebro.DATOS (la página, sugerencias.json y hechos.json)": nucleo.DATOS,
         "medico.CACHE_COMMITS": medico.CACHE_COMMITS,
         "medico.CACHE_FECHAS_ANCLAS": medico.CACHE_FECHAS_ANCLAS,
+        "medico.CACHE_HISTORY": medico.CACHE_HISTORY,
         "medico.HECHOS": medico.HECHOS,
         "medico.regla_hechos (ruta por defecto)": medico.regla_hechos.__defaults__[0],
         "parecidas.CACHE": parecidas.CACHE,
@@ -271,6 +273,13 @@ def borrar_carpeta(carpeta):
         except OSError:
             pass
 
+    server = sys.modules.get("servidor")
+    if server is not None:
+        server.indice["actual"] = None
+    connector = sys.modules.get("conector_mcp")
+    if connector is not None:
+        connector._indice["valor"] = None
+    gc.collect()
     if sys.version_info >= (3, 12):
         shutil.rmtree(carpeta, onexc=destrabar)
     else:

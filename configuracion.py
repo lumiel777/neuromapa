@@ -11,6 +11,8 @@ import permisos
 CARPETA = Path(__file__).resolve().parent
 PROPIA = CARPETA / "config.json"
 DEMO = CARPETA / "demo" / "config.json"
+DEMO_EN = CARPETA / "demo" / "en" / "config.json"
+DEMOS = (DEMO, DEMO_EN)
 BORRAR_REGISTROS_DIAS = 90
 TOPE_DORMIR = 20
 TOPE_COMPARAR = 0.5
@@ -23,7 +25,7 @@ EXCLUIR_FRAGMENTOS = ["\\.claude\\worktrees", "node_modules", "\\.git\\", "\\.ne
                       "__pycache__"]
 SI_O_NO_FUENTE = ("memoria", "foco", "historico", "registro", "planes_vigentes", "anclas_resumidas", "huerfanas")
 CLAVES = {
-    "arriba": ("usuario", "fuentes", "proyectos", "lobulos", "alias_rutas", "podar", "podar_si_contiene",
+    "arriba": ("usuario", "fuentes", "proyectos", "proyectos_borrados", "lobulos", "alias_rutas", "podar", "podar_si_contiene",
                "excluir_fragmentos", "excluir_claude_bajo", "carpetas_pesadas", "prefijos_tabla", "handoffs", "freno",
                "dormir_con_claude", "partir_sola", "indice_meta_kb", "borrar_registros_dias", "aprender",
                "ordenar_con_preguntas", "comparar_aprendido", "sensibles"),
@@ -33,6 +35,7 @@ CLAVES = {
     "proyecto": ("raiz", "alias", "marca", "pistas", "extensiones", "codigo", "remite_a", "prefijo_carpeta", "nombre",
                  "color", "marca_seccion", "aparte"),
     "codigo": ("ruta", "marca"),
+    "borrado": ("raiz", "alias", "borrado"),
     "handoffs": ("prefijo", "nombre", "lados"),
     "lado": ("id", "nombre", "palabras"),
     "freno": ("tokens_de_agentes_por_hora", "workflow_siempre"),
@@ -48,6 +51,8 @@ class ConfigInvalida(ValueError):
 
 
 def archivo():
+    if "--demo-en" in sys.argv[1:]:
+        return DEMO_EN
     if "--demo" in sys.argv[1:]:
         return DEMO
     return Path(donde.config()[0])
@@ -56,7 +61,7 @@ def archivo():
 def entorno(ruta=None):
     ruta = Path(ruta) if ruta else archivo()
     variables = dict(os.environ)
-    if ruta.is_file() or ruta in (PROPIA, DEMO):
+    if ruta.is_file() or ruta == PROPIA or ruta in DEMOS:
         variables["CEREBRO_CONFIG"] = str(ruta)
     else:
         variables.pop("CEREBRO_CONFIG", None)
@@ -77,11 +82,13 @@ def lista(valor, campo):
     return valor
 
 
-def textos(valor, campo, minusculas=False):
+def textos(valor, campo, minusculas=False, reject_blank=False):
     if valor is None:
         return []
     if not isinstance(valor, list) or not all(isinstance(x, str) for x in valor):
         raise ConfigInvalida(f"{campo} tiene que ser una lista de textos")
+    if reject_blank and not all(x.strip() for x in valor):
+        raise ConfigInvalida(f"{campo} no puede tener un texto vacío: dejaría afuera todo")
     return [x.lower() for x in valor] if minusculas else list(valor)
 
 
@@ -206,6 +213,23 @@ def proyectos_de(datos, base):
     return salida
 
 
+def deleted_projects_of(datos, base):
+    result = []
+    for i, entry in enumerate(lista(datos.get("proyectos_borrados"), "proyectos_borrados")):
+        field = f"proyectos_borrados[{i}]"
+        if not isinstance(entry, dict) or not isinstance(entry.get("raiz"), str) or not entry["raiz"]:
+            raise ConfigInvalida(f"{field} necesita una raiz")
+        root = resolver(entry["raiz"], base)
+        alias = entry.get("alias")
+        deleted = entry.get("borrado")
+        if alias is not None and (not isinstance(alias, str) or not alias):
+            raise ConfigInvalida(f"{field}.alias tiene que ser un texto")
+        if deleted is not None and not isinstance(deleted, str):
+            raise ConfigInvalida(f"{field}.borrado tiene que ser un texto")
+        result.append({"raiz": root, "alias": alias or Path(root).name, "borrado": deleted or ""})
+    return result
+
+
 def pesadas_de(datos):
     salida = []
     for i, pesada in enumerate(lista(datos.get("carpetas_pesadas"), "carpetas_pesadas")):
@@ -213,6 +237,8 @@ def pesadas_de(datos):
         bajar = pesada.get("bajar_solo") if isinstance(pesada, dict) else None
         if not isinstance(pesada, dict) or not isinstance(pesada.get("contiene"), str) or not isinstance(bajar, dict):
             raise ConfigInvalida(f"{campo} necesita «contiene» y «bajar_solo»")
+        if not pesada["contiene"].strip():
+            raise ConfigInvalida(f"{campo}.contiene no puede ser un texto vacío: valdría para todas las carpetas")
         salida.append({"contiene": pesada["contiene"].lower(), "bajar_solo": {str(k).lower(): str(v) for k, v in bajar.items()}})
     return salida
 
@@ -355,6 +381,8 @@ def claves_desconocidas(datos):
         revisar(proyecto, "proyecto", nombre)
         for j, raiz in enumerate(proyecto.get("codigo") or []):
             revisar(raiz, "codigo", f"{nombre}.codigo[{j}]")
+    for i, borrado in enumerate(datos.get("proyectos_borrados") or []):
+        revisar(borrado, "borrado", f"proyectos_borrados[{i}]")
     for clave in ("handoffs", "freno", "dormir_con_claude"):
         revisar(datos.get(clave), clave, clave)
     for i, lado in enumerate((datos.get("handoffs") or {}).get("lados") or []):
@@ -376,11 +404,13 @@ def armar(datos, base):
         "alias_rutas": alias_de(datos, base),
         "fuentes": fuentes_de(datos, base),
         "proyectos": proyectos_de(datos, base),
+        "proyectos_borrados": deleted_projects_of(datos, base),
         "podar": textos(datos.get("podar", PODAR), "podar", True),
-        "podar_si_contiene": textos(datos.get("podar_si_contiene"), "podar_si_contiene", True),
+        "podar_si_contiene": textos(datos.get("podar_si_contiene"), "podar_si_contiene", True, True),
         "excluir_fragmentos": [f.replace("/", "\\") for f in
-                               textos(datos.get("excluir_fragmentos", EXCLUIR_FRAGMENTOS), "excluir_fragmentos", True)],
-        "excluir_claude_bajo": [resolver(r, base) for r in textos(datos.get("excluir_claude_bajo"), "excluir_claude_bajo")],
+                               textos(datos.get("excluir_fragmentos", EXCLUIR_FRAGMENTOS), "excluir_fragmentos", True, True)],
+        "excluir_claude_bajo": [resolver(r, base) for r in
+                                textos(datos.get("excluir_claude_bajo"), "excluir_claude_bajo", reject_blank=True)],
         "carpetas_pesadas": pesadas_de(datos),
         "prefijos_tabla": textos(datos.get("prefijos_tabla"), "prefijos_tabla", True),
         "handoffs": handoffs_de(datos),
@@ -403,12 +433,14 @@ def comando():
     en_plugin = (os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.basename(sys.argv[0] or "").startswith("neuromapa")
                  or any(partes[i:i + 2] == ["plugins", "cache"] for i in range(len(partes))))
     base = "neuromapa" if en_plugin else "python " + str(CARPETA / "cerebro.py").replace("\\", "/")
+    if archivo() == DEMO_EN:
+        return f"{base} --demo-en"
     return f"{base} --demo" if archivo() == DEMO else base
 
 
 def carpeta_de_claude():
-    if archivo() == DEMO:
-        return DEMO.parent / "claude"
+    if archivo() in DEMOS:
+        return archivo().parent / "claude"
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
@@ -475,7 +507,7 @@ def cargar(ruta=None):
         ruta, elegida = Path(os.path.abspath(ruta)), True
     else:
         ruta = archivo()
-        elegida = ruta == DEMO or donde.config()[1]
+        elegida = ruta in DEMOS or donde.config()[1]
     if not ruta.is_file():
         if ruta == PROPIA:
             return armar(por_defecto(), CARPETA)

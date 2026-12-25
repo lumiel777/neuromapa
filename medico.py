@@ -10,13 +10,14 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cerebro as nucleo
 import configuracion
 import permisos
 import procesos
-from archivos import escribir_atomico, json_roto, leer_objeto_json
+from archivos import escribir_atomico, hay_candados, json_roto, leer_objeto_json, soltar_candado, tomar_candado
 from textos import Cercos, cantidad, citar, decimal, miles, recortar
 
 TONOS = ("peligro", "aviso", "revisar", "info")
@@ -36,13 +37,16 @@ TIPOS_MEMORIA = {"user", "feedback", "project", "reference"}
 RE_NOMBRE_DE_ARCHIVO = re.compile(r"[-_.](?:historia|history|archivo|archive|archived)[-_.]?\d+$", re.I)
 RE_PARTE_DE_NOTA = re.compile(r"^(.+)-parte-(\d+)$", re.I)
 PARTES_PARA_REVISAR = 3
-RE_ENLACE_A_NOTA = re.compile(r"\[[^\]\n]*\]\(\s*<?(?:\./)?([^)>#\s]+\.md)[)#>\s]", re.I)
+FULLNESS_BAND = 5
+RE_ENLACE_A_NOTA = re.compile(r"\[[^\[\]\n]*\]\(\s*(<)?(?:\./)?((?(1)(?:[^<>#\n\]]|\](?!\())+|(?:[^)<>#\s\]]|\](?!\())+)\.md)[)#>\s]",
+                              re.I)
 PRIORIDAD_GRUPO = {f["id"]: f["prioridad"] for f in nucleo.FUENTES if "prioridad" in f}
 
 RE_BACKTICK = re.compile(r"`([^`\n]{1,300})`")
 RE_HASH = re.compile(r"^([0-9a-f]{7,40})(?:\.\.\.?([0-9a-f]{7,40}))?$")
 RE_CONTEXTO_SESION = re.compile(r"sesi[oó]n|session|uuid|chat|conversaci|\btokens?\b", re.I)
 RE_CONTEXTO_HUELLA = re.compile(r"\b(?:sha\d*(?:sum)?|md5|crc\d*|hash|huellas?|checksum|blake\d*|xxh\d*)\b|suma de control", re.I)
+NOT_COMMIT_WORDS = {"ed25519", "x25519", "ed448", "x448", "curve25519", "secp256k1"}
 RE_HASH_CORTADO = re.compile(r"^([0-9a-f]{7,40})(?:…|\.\.\.)?$", re.I)
 RE_SIGUE_LISTA = re.compile(r" ?(?:[,/+]|(?:y|e|o|u|ni|and|or)\b)[^;()]*$", re.I)
 RE_FIN_DE_ORACION = re.compile(r"[.!?](?: |$)")
@@ -56,6 +60,10 @@ PROHIBIDOS_EN_RUTA = set("`*<>|\"?:()\n")
 RE_YA_NO_ESTA = re.compile(r"\bborrad[oa]s?\b|\bse\s+borr[oó]\b|\bno\s+existen?\b|\belimin|\bya\s+no\s+est|\bse\s+sac[oó]\b"
                            r"|\brenombr|\bse\s+movi[oó]\b|\bmovid[oa]s?\b|\bfantasmas?\b", re.I)
 RE_NEGADO = re.compile(r"\bno\s*$", re.I)
+RE_OTHER_REPO = re.compile(
+    r"^[`'\"»\s]*,?\s*(?:\(\s*)?(?:del|de\s+(?:la\s+|el\s+|los\s+)?|en\s+el|from|in|of)\s+(?:the\s+)?"
+    r"(?:repo(?:sitorio)?|clon(?:e)?)\s+(?:del\s+|de\s+|of\s+)?[`'\"«]?([^\s`'\"»,;)]+)"
+    r"|^[`'\"»\s]*,?\s*(?:\(\s*)?(?:from|in|of)\s+the\s+[`'\"«]?([^\s`'\"»,;)]+)[`'\"»]?\s+repo", re.I)
 RE_TEMPORAL_DE_CLAUDE = re.compile(r"\\(?:scratchpad|claude(?:-\d+)?)\\")
 RE_TEMP_DE_WINDOWS = re.compile(r"[a-z]:\\users\\[^\\]+\\appdata\\local\\temp\\")
 RE_DICE_TEMPORAL = re.compile(r"\btemporal(?:es)?\b|\btemporary\b|\bscratch\b")
@@ -72,10 +80,11 @@ PALABRAS_SIN_CIFRA = MESES | {"para", "como", "veces", "desde", "hasta", "entre"
                               "despues", "antes", "segun", "contra"}
 RE_SIN_PROBAR = re.compile(r"\bsin\s+probar\b|\bfalta(?:n)?\s+probar\w*"
                            r"|\bno\s+(?:esta(?:n)?\s+|fue(?:ron)?\s+|se\s+)?probad[oa]s?\b"
-                           r"|\bno\s+se\s+prob(?:o|aron)\b|\bpendientes?\s+de\s+prob\w+|\bsin\s+prueba\b")
-RE_PROBADO = re.compile(r"\bprobad[oa]s?\b|\bse\s+prob(?:o|aron)\b|\bprobe\b|\bprobamos\b|\bprobo\b")
-RE_NEGACION_ANTES = re.compile(r"\b(?:sin|no|falta|faltan|pendientes?\s+de)\s+(?:\w+\s+){0,2}$")
-RE_PRUEBA_RAPIDA = re.compile(r"prob|prueba", re.I)
+                           r"|\bno\s+se\s+prob(?:o|aron)\b|\bpendientes?\s+de\s+prob\w+|\bsin\s+prueba\b"
+                           r"|\buntested\b|\bnot\s+(?:been\s+|yet\s+)*tested\b|\bstill\s+to\s+(?:be\s+)?test\w*")
+RE_PROBADO = re.compile(r"\bprobad[oa]s?\b|\bse\s+prob(?:o|aron)\b|\bprobe\b|\bprobamos\b|\bprobo\b|\btested\b")
+RE_NEGACION_ANTES = re.compile(r"\b(?:sin|no|falta|faltan|pendientes?\s+de|not|never)\s+(?:\w+\s+){0,2}$")
+RE_PRUEBA_RAPIDA = re.compile(r"prob|prueba|test", re.I)
 RE_PROBLEMA = re.compile(
     r"\bno (?:aparece|aparecen|anda|andan|funciona|funcionan|se ve|se ven|sale|salen|llega|llegan|carga|cargan|abre|abren"
     r"|guarda|lee|puede|pueden|descifra|toma|responde|cobra|da|muestra|comprueba|comprueban|pide|piden|verifica"
@@ -114,6 +123,7 @@ REMITE = {p["alias"]: p["remite_a"] for p in CODIGO if p.get("remite_a")}
 QUIEN = nucleo.CONFIG["usuario"] or "el usuario"
 PODA_CODIGO = {"bin", "obj", ".git", ".vs", "packages", "node_modules", "dist", "__pycache__", ".venv", "venv"}
 VENTANA_ANCLA = 15
+MAX_COMPETITORS = 6
 GRUPOS_ANCLAS_RESUMIDAS = {f["id"] for f in nucleo.FUENTES if f.get("anclas_resumidas")}
 RE_PARECE_CODIGO = re.compile(r"[a-z][A-Z]|_|\.|\(|=")
 MINIMO_PALABRA_SUELTA = 6
@@ -129,6 +139,7 @@ RE_ANCLA_SUELTA = re.compile(r"`:(\d{1,6})(?:[-–](\d{1,6}))?`")
 PALABRAS_DE_CARPETA = 3
 RE_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 TANDA_DIFF = 100
+DIFF_WORKERS = 8
 RE_ANTES_DE_CARPETA = re.compile(r"^.*[^\w.\-]")
 RE_CORTE_DE_CLAUSULA = re.compile(r"\.(?=\s)|;")
 MODIFICADORES_CS = (r"(?:public|private|protected|internal|static|override|virtual|async|unsafe|partial|sealed|abstract"
@@ -175,6 +186,8 @@ CANDADO_COMMITS = threading.Lock()
 CACHE_COMMITS = nucleo.DATOS / "en-vivo" / "commits.json"
 CACHE_ANCLAS = nucleo.DATOS / "en-vivo" / "anclas-git.json"
 CACHE_FECHAS_ANCLAS = nucleo.DATOS / "en-vivo" / "anclas-fechas.json"
+CACHE_HISTORY = nucleo.DATOS / "en-vivo" / "git-historia.json"
+HISTORY_LOCK = threading.Lock()
 POR_QUE_SIN_FECHA = {
     "retocado": "el renglón se retocó en un commit posterior y la cita ya estaba antes",
     "historial": "es más vieja que el historial de la memoria",
@@ -190,6 +203,10 @@ CACHE_COMMITS_LEIDA = []
 
 HECHOS = nucleo.DATOS / "hechos.json"
 DESCARTADOS = nucleo.DATOS / "descartados.json"
+DISCARD_LOCK_WAIT = 30.0
+BLAME_BATCH = 200
+BLAME_WAIT = 20.0
+GIT_TIMEOUTS = set()
 TONOS_DESCARTABLES = ("revisar",)
 RE_FAMILIA = re.compile(r"(?:-(?:parte|historia)-\d+)+(?=\.md$)")
 RE_CADENA_CS = re.compile(r'"(?:[^"\\\n]|\\.)*"')
@@ -203,8 +220,11 @@ def sin_tildes(texto):
     return texto.translate(SIN_TILDES).lower()
 
 
-def hallazgo(regla, nota, linea, tono, texto, arreglo):
-    return {"regla": regla, "nota": nota, "linea": linea, "tono": tono, "texto": texto, "arreglo": arreglo}
+def hallazgo(regla, nota, linea, tono, texto, arreglo, discard_key=None):
+    found = {"regla": regla, "nota": nota, "linea": linea, "tono": tono, "texto": texto, "arreglo": arreglo}
+    if discard_key:
+        found["discardKey"] = discard_key
+    return found
 
 
 def indice_principal(cerebro):
@@ -269,6 +289,11 @@ def huella_cerca(texto, inicio):
     return bool(nombradas) and not RE_PALABRA_COMMIT.search(antes[nombradas[-1].end():])
 
 
+def session_context(antes):
+    mentions = list(RE_CONTEXTO_SESION.finditer(antes))
+    return bool(mentions) and not RE_PALABRA_COMMIT.search(antes[mentions[-1].end():])
+
+
 def extraer_commits(texto):
     salida = []
     anterior = 0
@@ -276,9 +301,9 @@ def extraer_commits(texto):
         desde, anterior = anterior, m.end()
         contenido = m.group(1).strip()
         h = RE_HASH.match(contenido)
-        if not h:
+        if not h or contenido.lower() in NOT_COMMIT_WORDS:
             continue
-        if RE_CONTEXTO_SESION.search(texto[max(0, m.start() - 40):m.start()]):
+        if session_context(texto[max(0, m.start() - 40):m.start()]):
             continue
         if es_huella(texto, m.start(), desde):
             continue
@@ -286,6 +311,25 @@ def extraer_commits(texto):
             if valor and re.search(r"[a-f]", valor, re.I) and re.search(r"\d", valor):
                 salida.append((valor.lower(), m.start(), m.end()))
     return salida
+
+
+def known_repo_names(repos):
+    names = {Path(r).name.lower() for r in repos if r}
+    for project in nucleo.CONFIG.get("proyectos") or []:
+        names.add(str(project.get("alias") or "").lower())
+        names.add(Path(str(project.get("raiz") or "")).name.lower())
+    names.discard("")
+    return names
+
+
+def cites_other_repo(texto, fin, known):
+    corte = texto.find("\n", fin)
+    tramo = texto[fin:corte if corte >= 0 else len(texto)][:120]
+    m = RE_OTHER_REPO.match(tramo)
+    if not m:
+        return False
+    name = (m.group(1) or m.group(2)).rstrip(".:").replace("/", "\\").lower()
+    return name not in known and name.rsplit("\\", 1)[-1] not in known
 
 
 def verificar_commits(hashes, repos=None, espera=5.0):
@@ -447,6 +491,15 @@ class Rutas:
     def resolver(self, origen, ruta_texto):
         return resolver_ruta(ruta_texto, self.bases(origen), self.existe)
 
+    def only_elsewhere(self, origen, ruta_texto, line):
+        project = self.cerebro.proyecto_de.get(origen)
+        if not project:
+            return False
+        near = [str(Path(self.cerebro.por_id[origen]["ruta"]).parent)]
+        near += [root for root, mark in nucleo.RAICES_PROYECTO
+                 if nucleo.normalizar(root) == project or mark.search(line)]
+        return not resolver_ruta(ruta_texto, near, self.existe)[1]
+
 
 def bases_de(ruta_nota, proyecto):
     salida = [str(Path(ruta_nota).parent)]
@@ -601,6 +654,25 @@ def carpeta_temporal(clave, temporales, propias):
     return "de una sesión de Claude" if RE_TEMPORAL_DE_CLAUDE.search(clave) else "del sistema"
 
 
+def deleted_project_of(clave):
+    for project in nucleo.CONFIG.get("proyectos_borrados") or []:
+        root = nucleo.normalizar(project["raiz"]).rstrip("\\")
+        if clave == root or clave.startswith(f"{root}\\"):
+            return project
+    return None
+
+
+def deleted_since(project):
+    return f" ({project['borrado']})" if project.get("borrado") else ""
+
+
+def deleted_project_mention(project, texto):
+    root = re.escape(project["raiz"].rstrip("\\/")).replace("\\\\", r"[\\/]")
+    by_root = re.search(rf"(?<![\w\\/]){root}(?![\w\-])", texto, re.I)
+    by_alias = re.search(rf"(?<![\w\\/.\-]){re.escape(project['alias'].upper())}(?![\w\-])", texto)
+    return bool(by_root or by_alias)
+
+
 def regla_rutas(cerebro, rutas):
     salida = []
     fuera = {}
@@ -612,22 +684,46 @@ def regla_rutas(cerebro, rutas):
         cuerpo = nodo["_cuerpo"]
         historica = es_historica(nodo)
         vistos = set()
+        relative_seen = set()
+        deleted_found = {}
         for ruta_texto, inicio, fin in extraer_rutas(cuerpo):
             ruta, existe, absoluta = rutas.resolver(origen, ruta_texto)
             if ruta is None:
                 continue
             clave = nucleo.normalizar(ruta)
+            if existe and not absoluta and not historica and ruta_texto not in relative_seen:
+                relative_seen.add(ruta_texto)
+                start = cuerpo.rfind("\n", 0, inicio) + 1
+                end = cuerpo.find("\n", fin)
+                line = cuerpo[start:end if end >= 0 else len(cuerpo)]
+                if (rutas.only_elsewhere(origen, ruta_texto, line)
+                        and not RE_YA_NO_ESTA.search(alrededor(cuerpo, inicio, fin - inicio + 80))):
+                    salida.append(hallazgo(
+                        "rutaVieja", origen, linea_en(nodo, inicio), "revisar",
+                        f"Nombra {ruta_texto}, que no está junto a la nota ni en su proyecto: solo la encontré en {ruta}.",
+                        "Si es esa, escribir la ruta completa o nombrar su proyecto en el renglón; si se movió o se borró, "
+                        "corregirla."))
+                    continue
             if clave in vistos or clave in cerebro.por_ruta:
                 continue
             vistos.add(clave)
             if existe:
-                if (nucleo.excluido(clave) or nucleo.dentro_de_fuentes(clave) or not absoluta or nucleo.es_oculta(ruta)
+                if (nucleo.excluido(ruta) or nucleo.dentro_de_fuentes(ruta) or not absoluta or nucleo.es_oculta(ruta)
                         or carpeta_temporal(clave, temporales, propias)):
+                    continue
+                real = os.path.realpath(ruta)
+                if nucleo.normalizar(real) != clave and (nucleo.normalizar(real) in cerebro.por_ruta
+                                                         or nucleo.dentro_de_fuentes(real)):
                     continue
                 fuera.setdefault(clave, (ruta, []))[1].append((origen, linea_en(nodo, inicio)))
                 continue
             cerca = alrededor(cuerpo, inicio, fin - inicio + 80)
             if historica or RE_YA_NO_ESTA.search(cerca):
+                continue
+            deleted = deleted_project_of(clave)
+            if deleted:
+                entry = deleted_found.setdefault(nucleo.normalizar(deleted["raiz"]), [deleted, 0, linea_en(nodo, inicio)])
+                entry[1] += 1
                 continue
             temporal = carpeta_temporal(clave, temporales, propias)
             if temporal:
@@ -642,6 +738,12 @@ def regla_rutas(cerebro, rutas):
                 "rutaVieja", origen, linea_en(nodo, inicio), "aviso",
                 f'Nombra {ruta}, que no existe{"" if absoluta else " (la leí como ruta relativa)"}.',
                 "Si se movió, poner la ruta nueva; si se borró a propósito, decirlo en el mismo renglón o sacar la ruta."))
+        for deleted, count, line in deleted_found.values():
+            salida.append(hallazgo(
+                "rutaDeProyectoBorrado", origen, line, "info",
+                f"Nombra {count} {'ruta' if count == 1 else 'rutas'} de {deleted['raiz']}, que se borró a propósito"
+                f"{deleted_since(deleted)}.",
+                "No hace falta tocar nada: son datos históricos. Si alguna ruta se movió a otro lado, poner la nueva."))
     for clave, (ruta, citas) in sorted(fuera.items()):
         origen, linea = citas[0]
         otras = len(citas) - 1
@@ -659,8 +761,8 @@ def regla_commits(cerebro, repos=None):
     ya_extraidas = getattr(cerebro, "citas_commits", None) or {}
     for nodo in cerebro.nodos:
         propias = ya_extraidas.get(nodo["id"])
-        for valor, inicio, _ in (extraer_commits(nodo["_cuerpo"]) if propias is None else propias):
-            citas.append((valor, nodo, inicio))
+        for valor, inicio, fin in (extraer_commits(nodo["_cuerpo"]) if propias is None else propias):
+            citas.append((valor, nodo, inicio, fin))
     if not citas:
         return []
     repos = repos_conocidos() if repos is None else list(repos)
@@ -682,8 +784,11 @@ def regla_commits(cerebro, repos=None):
     vistos = set()
     huellas = set().union(*(huellas_de(n["_cuerpo"]) for n in cerebro.nodos))
     nombres = ", ".join(Path(r).name or r for r in consultados)
-    for valor, nodo, inicio in citas:
-        if encontrados.get(valor) or (nodo["id"], valor) in vistos:
+    known = known_repo_names(repos)
+    for valor, nodo, inicio, fin in citas:
+        if encontrados.get(valor) or (nodo["id"], valor) in vistos or nodo["tipo"] == "handoff":
+            continue
+        if cites_other_repo(nodo["_cuerpo"], fin, known):
             continue
         if any(h.startswith(valor) or valor.startswith(h) for h in huellas):
             continue
@@ -699,6 +804,16 @@ def regla_commits(cerebro, repos=None):
                 "huella, así que parece la huella de un archivo y no un commit.",
                 "Si es una huella, decirlo al lado («huella», «sha256»). Si era un commit, buscar el hash correcto con "
                 "git log."))
+            continue
+        deleted = next((p for p in nucleo.CONFIG.get("proyectos_borrados") or []
+                        if deleted_project_mention(p, nodo["_cuerpo"])), None)
+        if deleted:
+            salida.append(hallazgo(
+                "commitDeProyectoBorrado", nodo["id"], linea_en(nodo, inicio), "info",
+                f"Cita el commit {valor}, que no se puede revisar: puede ser del repo de {deleted['raiz']}, que se borró"
+                f"{deleted_since(deleted)}.",
+                "No hace falta tocar nada: es un dato histórico. Si el commit es de otro repo, decirlo al lado "
+                "(«del repo de …»)."))
             continue
         salida.append(hallazgo(
             "commitInexistente", nodo["id"], linea_en(nodo, inicio), "aviso",
@@ -738,7 +853,8 @@ def regla_tamano(cerebro):
                     f"Es una memoria y está al {int(lleno * 100)} % del tope de un Read (~{miles(tokens)} de "
                     f"{miles(TOKENS_READ)} tokens): si sigue creciendo, Read va a mostrar solo el principio.",
                     (f"La pasada de cada día no la pudo partir sola: {trabada}. A mano: " if trabada
-                     else f"{sola_y_lo_avisa[:1].upper()}{sola_y_lo_avisa[1:]}. A mano: " if sola else "") + a_mano))
+                     else f"{sola_y_lo_avisa[:1].upper()}{sola_y_lo_avisa[1:]}. A mano: " if sola else "") + a_mano,
+                    f"casiLlena:{Path(nodo['ruta']).name}:{int(lleno * 100) // FULLNESS_BAND}"))
             continue
         motivos = []
         if lineas > LINEAS_READ:
@@ -752,7 +868,8 @@ def regla_tamano(cerebro):
                 "que la vista es parcial, así que lo último que se agregó no se ve de una.",
                 f"La pasada de cada día no la pudo partir sola: {trabada}. Hay que partirla a mano: {a_mano}" if trabada
                 else f"No hace falta tocarla: {sola_y_lo_avisa}." if la_parte
-                else f"Pasar lo viejo a notas de archivo y dejar en esta solo lo vigente (lo decide {QUIEN}). {a_mano}"))
+                else f"Pasar lo viejo a notas de archivo y dejar en esta solo lo vigente (lo decide {QUIEN}). {a_mano}",
+                f"noEntraEnRead:{Path(nodo['ruta']).name}:{int(max(lineas / LINEAS_READ, tokens / TOKENS_READ) * 4)}"))
         else:
             salida.append(hallazgo(
                 "noEntraEnRead", nodo["id"], 1, "info",
@@ -806,7 +923,7 @@ def regla_partes(cerebro):
             f"Que la reordene el chat que trabaja ese tema (lo decide {QUIEN}): en la primera, arriba, el estado "
             "vigente y lo que falta; lo cerrado, a una historia (archivo). "
             f'{configuracion.comando()} --partir "{Path(primera["ruta"]).name}" lista sus piezas y arma el cambio sin '
-            "perder un renglón."))
+            "perder un renglón.", f"notaEnPartes:{len(partes)}"))
     return salida
 
 
@@ -868,7 +985,7 @@ def regla_indice(cerebro):
         renglones = nodo.get("_cuerpo", "").split("\n")
         for letras, linea in largos:
             nota = RE_ENLACE_A_NOTA.search(renglones[linea - nodo.get("_desfase", 0) - 1])
-            cual = f", el de {Path(urllib.parse.unquote(nota.group(1))).name}," if nota else ""
+            cual = f", el de {Path(urllib.parse.unquote(nota.group(2))).name}," if nota else ""
             salida.append(hallazgo("ganchoLargo", nodo["id"], linea, "aviso",
                                    f"Este renglón del índice{cual} tiene {letras} letras. El índice se carga entero al "
                                    f"empezar cada charla y Claude lee solo las primeras {topes}: con renglones así entran "
@@ -911,7 +1028,7 @@ def regla_ambiguas(cerebro):
     salida = []
     for x in getattr(cerebro, "ambiguos", None) or ():
         nota = cerebro.por_id.get(x.get("de"))
-        if nota is None:
+        if nota is None or ("grupo" in nota and es_historica(nota)):
             continue
         mencion = str(x.get("mencion") or "")
         posicion = x.get("posicion")
@@ -961,7 +1078,7 @@ def listadas_como_archivo(cerebro):
             if len(enlaces) < 2 or not nucleo.RE_ARCHIVO.search(renglon[:enlaces[0].start()]):
                 continue
             for m in enlaces:
-                destino = os.path.normpath(os.path.join(carpeta, urllib.parse.unquote(m.group(1))))
+                destino = os.path.normpath(os.path.join(carpeta, urllib.parse.unquote(m.group(2))))
                 identificador = cerebro.por_ruta.get(nucleo.normalizar(destino))
                 if identificador:
                     salida.setdefault(identificador, Path(indice["ruta"]).name)
@@ -1061,6 +1178,56 @@ def regla_frontmatter(cerebro):
     return salida
 
 
+EXPIRY_KEYS = ("vencimiento", "expires")
+RE_EXPIRY_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$")
+
+
+def parse_expiry(value):
+    m = RE_EXPIRY_DATE.match(value.strip())
+    if not m:
+        return None
+    year, month, day, hour, minute, second, zone = m.groups()
+    try:
+        moment = datetime.datetime(int(year), int(month), int(day), int(hour or 0), int(minute or 0), int(second or 0))
+    except ValueError:
+        return None
+    if zone:
+        offset = 0 if zone == "Z" else (1 if zone[0] == "+" else -1) * (int(zone[1:3]) * 60 + int(zone[-2:]))
+        moment = moment.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=offset)))
+    return moment, hour is not None
+
+
+def rule_expiry(cerebro, ahora=None):
+    ahora = datetime.datetime.now() if ahora is None else ahora
+    salida = []
+    for nodo in cerebro.nodos:
+        frontmatter = nodo.get("_frontmatter")
+        if not frontmatter:
+            continue
+        for clave in EXPIRY_KEYS:
+            valor = nucleo.dato(frontmatter, clave).strip()
+            if not valor:
+                continue
+            analizada = parse_expiry(valor)
+            linea = linea_de_clave(nodo, clave)
+            if analizada is None:
+                salida.append(hallazgo("fechaInvalida", nodo["id"], linea, "aviso",
+                                       f"El campo {clave} dice {citar(valor, LARGO_CITA)}, que no es una fecha AAAA-MM-DD.",
+                                       "Escribirla como AAAA-MM-DD (también vale con hora: AAAA-MM-DDTHH:MM)."))
+                continue
+            momento, con_hora = analizada
+            if momento.tzinfo is not None:
+                vencida = momento < ahora.astimezone() if ahora.tzinfo is None else momento < ahora
+            else:
+                vencida = momento < (ahora if con_hora else ahora.replace(hour=0, minute=0, second=0, microsecond=0))
+            if vencida:
+                dia = momento.strftime("%Y-%m-%d")
+                salida.append(hallazgo("vencida", nodo["id"], linea, "aviso",
+                                       f"La nota venció el {dia} ({clave}).",
+                                       "Revisarla o actualizar la fecha."))
+    return salida
+
+
 def cifras(texto):
     normal = sin_tildes(texto)
     salida = {}
@@ -1138,13 +1305,15 @@ def regla_tiempo_relativo(cerebro, ahora=None):
             renglon = cuerpo[a:len(cuerpo) if b < 0 else b]
             parrafo = cuerpo[cuerpo.rfind("\n\n", 0, m.start()) + 1:m.start()]
             antes = RE_PALABRA_DE_ANTES.search(cuerpo[max(0, m.start() - 40):m.start()])
+            day_after = m.group(1).lower() == "mañana" and cuerpo[max(0, m.start() - 7):m.start()].lower() == "pasado "
             if a in avisados or RE_FECHA_CERCA.search(renglon) or nucleo.en_codigo(codigo, m.start()) \
-                    or parrafo.count("`") % 2 or (antes and antes.group(1).lower() in NO_ES_FECHA_DESPUES_DE):
+                    or parrafo.count("`") % 2 \
+                    or (not day_after and antes and antes.group(1).lower() in NO_ES_FECHA_DESPUES_DE):
                 continue
             avisados.add(a)
             salida.append(hallazgo(
                 "tiempoRelativo", nodo["id"], linea_en(nodo, a), "revisar",
-                f"Dice «{m.group(1)}» sin fecha ({citar(renglon.strip(), LARGO_CITA)}): la nota ya tiene días y no se "
+                f"Dice «{'pasado ' if day_after else ''}{m.group(1)}» sin fecha ({citar(renglon.strip(), LARGO_CITA)}): la nota ya tiene días y no se "
                 "sabe qué día era.",
                 "Cambiarlo por la fecha (por ejemplo «el 20/11»)."))
     return salida
@@ -1260,10 +1429,10 @@ def commits_recientes(repos, dias=DIAS_RESUELTO):
                 continue
             mensaje = partes[2].strip()
             asunto = mensaje.split("\n", 1)[0].strip()
+            touched = {nucleo.normalizar(os.path.join(repo, n.strip())) for n in nombres.split("\n") if n.strip()}
             salida.append({"repo": repo, "sha": partes[0], "tiempo": int(partes[1]), "asunto": asunto, "mensaje": mensaje,
-                           "palabras": palabras_utiles(mensaje), "delAsunto": palabras_utiles(asunto),
-                           "tocados": {nucleo.normalizar(os.path.join(repo, n.strip()))
-                                       for n in nombres.split("\n") if n.strip()}})
+                           "palabras": palabras_utiles(mensaje), "delAsunto": palabras_utiles(asunto), "tocados": touched,
+                           "nombres": {os.path.basename(t).lower() for t in touched}})
         return salida
 
     return [c for lista in en_paralelo([lambda r=r: leer(r) for r in repos], espera=20) for c in (lista or [])]
@@ -1349,10 +1518,79 @@ def problemas_de(nodo):
     return salida
 
 
+def repo_head(repo):
+    return (correr_git(repo, ["rev-parse", "HEAD"]) or "").strip()
+
+
+def read_history(section):
+    entries = leer_objeto_json(CACHE_HISTORY).get(section)
+    return entries if isinstance(entries, dict) else {}
+
+
+def save_history(section, entries):
+    if not entries:
+        return
+    with HISTORY_LOCK:
+        data = leer_objeto_json(CACHE_HISTORY)
+        previous = data.get(section)
+        merged = dict(previous) if isinstance(previous, dict) else {}
+        for key, entry in entries.items():
+            old = merged.get(key)
+            if "lines" in entry and isinstance(old, dict) and old.get("stamp") == entry["stamp"]:
+                entry = {"stamp": entry["stamp"], "lines": dict(old["lines"], **entry["lines"])}
+            merged[key] = entry
+        data[section] = merged
+        try:
+            permisos.crear(CACHE_HISTORY.parent)
+            escribir_atomico(CACHE_HISTORY, json.dumps(data, separators=(",", ":")))
+        except OSError:
+            pass
+
+
+class BlameCache:
+    def __init__(self, repos):
+        self.stored = read_history("blame")
+        self.heads = {repo: repo_head(repo) for repo in sorted(set(repos))}
+        self.fresh = {}
+
+    def lines(self, repo, note, wanted):
+        try:
+            status = os.stat(note)
+        except OSError:
+            return culpa_de_lineas(repo, note, wanted)
+        stamp = [self.heads.get(repo), status.st_mtime_ns, status.st_size]
+        key = f"{repo}|{note}"
+        entry = self.stored.get(key)
+        known = entry["lines"] if stamp[0] and isinstance(entry, dict) and entry.get("stamp") == stamp else {}
+        missing = [n for n in wanted if str(n) not in known]
+        found = culpa_de_lineas(repo, note, missing) if missing else {}
+        lines = dict(known, **{str(n): list(value) for n, value in found.items()})
+        if stamp[0] and found:
+            self.fresh[key] = {"stamp": stamp, "lines": lines}
+        return {n: tuple(lines[str(n)]) for n in wanted if str(n) in lines}
+
+    def save(self):
+        save_history("blame", self.fresh)
+
+
+def cached_commits_by_file(repo, relative_paths, head, **options):
+    signature = [head, hashlib.sha1("\n".join(sorted(relative_paths)).encode("utf-8")).hexdigest()]
+    key = f'{repo}|{"short" if options.get("corto") else "full"}'
+    entry = read_history("log").get(key)
+    if head and isinstance(entry, dict) and entry.get("stamp") == signature:
+        return {path: [tuple(commit) for commit in commits] for path, commits in entry["files"].items()}
+    found = commits_por_archivo(repo, relative_paths, **options)
+    if found is not None and head and relative_paths:
+        save_history("log", {key: {"stamp": signature, "files": found}})
+    return found
+
+
 def culpas_de_renglones(pedidos, repos):
     por_repo = {(repo_de(ruta, repos), ruta): lineas for ruta, lineas in pedidos.items() if repo_de(ruta, repos)}
     claves = sorted(por_repo)
-    culpas = en_paralelo([lambda c=c: culpa_de_lineas(c[0], c[1], por_repo[c]) for c in claves], espera=20)
+    blame = BlameCache(repo for repo, _ in claves)
+    culpas = en_paralelo([lambda c=c: blame.lines(c[0], c[1], por_repo[c]) for c in claves], espera=BLAME_WAIT + 5)
+    blame.save()
     salida = {}
     for (repo, ruta), culpa in zip(claves, culpas):
         for n, (sha, tiempo) in (culpa or {}).items():
@@ -1430,6 +1668,11 @@ def regla_resuelto(cerebro, repos=None):
     for c in commits:
         for palabra in c["palabras"]:
             veces[palabra] = veces.get(palabra, 0) + 1
+    rare_index = {}
+    for position, c in enumerate(commits):
+        for palabra in c["palabras"]:
+            if veces[palabra] <= PALABRA_RARA:
+                rare_index.setdefault(palabra, []).append(position)
     fechas = fechas_de_renglones({ruta: [p["linea"] for p in lista] for ruta, (_, lista) in candidatos.items()}, repos)
     quietas = {}
     salida = []
@@ -1443,10 +1686,10 @@ def regla_resuelto(cerebro, repos=None):
                 continue
             propias, del_renglon = palabras_utiles(p["contexto"]), palabras_utiles(p["renglon"])
             nombrados = codigo_nombrado(p["contexto"])
-            for c in commits:
+            for c in [commits[i] for i in sorted({i for w in propias for i in rare_index.get(w, ())})]:
                 if c["tiempo"] <= fecha or clave in c["tocados"] or (repo and c["repo"] != repo):
                     continue
-                if nombrados and not nombrados & {os.path.basename(t).lower() for t in c["tocados"]}:
+                if nombrados and not nombrados & c["nombres"]:
                     continue
                 comunes = propias & c["palabras"]
                 raras = [w for w in comunes if veces[w] <= PALABRA_RARA]
@@ -1563,7 +1806,8 @@ def regla_memorias_parecidas(cerebro):
             "memoriasParecidas", par["a"], None, "revisar",
             f'Se parece a {Path(cerebro.por_id[par["b"]]["ruta"]).name} ({decimal(par["puntaje"], 2)}) '
             f'y ninguna nombra a la otra; comparten {", ".join(par["comparten"])}.',
-            "Ver si es la misma memoria partida en dos: fusionarlas o, si son temas distintos, que una nombre a la otra."))
+            "Ver si es la misma memoria partida en dos: fusionarlas o, si son temas distintos, que una nombre a la otra.",
+            f'memoriasParecidas:{Path(cerebro.por_id[par["b"]]["ruta"]).name.lower()}'))
     return salida
 
 
@@ -1571,6 +1815,9 @@ def correr_git(repo, argumentos, espera=5.0, entrada=None):
     try:
         proceso = procesos.correr(["git", "-C", repo] + argumentos, timeout=espera, input=entrada, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        GIT_TIMEOUTS.add(str(repo))
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     return proceso.stdout if proceso.returncode == 0 else None
@@ -1651,9 +1898,11 @@ class Codigo:
             indice = {}
             for raiz in raices_de_codigo(base):
                 for carpeta, subcarpetas, archivos in os.walk(raiz["ruta"]):
-                    subcarpetas[:] = [s for s in subcarpetas if s.lower() not in PODA_CODIGO and not nucleo.carpeta_podada(s)]
+                    subcarpetas[:] = [s for s in subcarpetas if s.lower() not in PODA_CODIGO and not nucleo.carpeta_podada(s)
+                                      and not nucleo.ignored_by_file(os.path.join(carpeta, s), True)]
                     for nombre in archivos:
-                        if os.path.splitext(nombre)[1].lower() in EXTENSIONES_ANCLA:
+                        if os.path.splitext(nombre)[1].lower() in EXTENSIONES_ANCLA and not nucleo.ignored_by_file(
+                                os.path.join(carpeta, nombre)):
                             indice.setdefault(nombre.lower(), []).append(os.path.join(carpeta, nombre))
             self.indices[base] = indice
         return self.indices[base]
@@ -1694,7 +1943,7 @@ class Codigo:
         if ruta not in self.archivos:
             try:
                 with open(ruta, "rb") as f:
-                    texto = f.read().decode("latin-1")
+                    texto = decode_source(f.read())
             except OSError:
                 self.archivos[ruta] = None
                 return None
@@ -1714,9 +1963,11 @@ class Codigo:
         b = min(len(datos["lineas"]), hasta)
         if a >= b:
             return False
+        whole = a == 0 and b == len(datos["lineas"])
         if busqueda[0] == "palabra":
-            return next(self.buscar_todas("\n".join(datos["lineas"][a:b]), busqueda[1], True), None) is not None
-        return busqueda[1] in sin_blancos("\n".join(datos["lineas"][a:b]))
+            text = datos["texto"] if whole else "\n".join(datos["lineas"][a:b])
+            return next(self.buscar_todas(text, busqueda[1], True), None) is not None
+        return busqueda[1] in (self.compacto(datos) if whole else sin_blancos("\n".join(datos["lineas"][a:b])))
 
     @staticmethod
     def llaves(linea):
@@ -1859,6 +2110,16 @@ class Codigo:
         cache[llave] = salida
         return salida
 
+    def safe_places(self, datos, crudo, busqueda, encontradas):
+        lineas = datos["lineas"]
+        exact = exact_text(crudo)
+        if busqueda[0] == "palabra":
+            exacts = [n for n in encontradas if 1 <= n <= len(lineas)
+                      and next(self.buscar_todas(lineas[n - 1], exact, True), None) is not None]
+            declaring = [n for n in exacts if self.declara(lineas[n - 1], busqueda[1], datos.get("ext", "cs"))]
+            return declaring if len(declaring) == 1 else exacts
+        return [n for n in encontradas if 1 <= n <= len(lineas) and exact in sin_blancos(lineas[n - 1])]
+
     @staticmethod
     def buscar_todas(texto, trozo, palabra_entera):
         largo = len(trozo)
@@ -1898,6 +2159,11 @@ def que_buscar(crudo):
         compacto = re.sub(r"\s+", "", crudo)
         return ("trozo", compacto) if len(compacto) >= 6 else None
     return None
+
+
+def exact_text(crudo):
+    m = RE_IDENTIFICADOR.match(crudo)
+    return m.group(1) if m else re.sub(r"\s+", "", crudo)
 
 
 def buscables(texto, desde, hasta):
@@ -2214,6 +2480,38 @@ def fechas_de_anclas(candidatas, repos, cache=None):
     return fechas
 
 
+def unchanged_hunks(stored, heads):
+    hunks, previous = stored.get("hunks"), stored.get("cabezas")
+    if not isinstance(hunks, dict) or not isinstance(previous, dict):
+        return {}
+    touched = {}
+    for repo, head in heads.items():
+        before = previous.get(repo)
+        if not before or not head:
+            continue
+        output = "" if before == head else correr_git(
+            repo, ["diff", "--name-only", "--no-renames", "--relative", "-z", before, head], espera=30)
+        if output is not None:
+            touched[repo] = {path.casefold() for path in output.split("\0") if path}
+    kept = {}
+    for key, value in hunks.items():
+        repo, _, rest = key.partition("|")
+        relative = rest.partition("|")[2]
+        if repo in touched and relative.casefold() not in touched[repo]:
+            kept[key] = value
+    return kept
+
+
+def diff_hunks(jobs, heads):
+    def run(job):
+        repo, commit, batch = job
+        return correr_git(repo, ["-c", "core.quotePath=false", "diff", "-U0", "-M", commit, heads[repo], "--"]
+                          + [":(literal)" + r for r in batch], espera=60)
+
+    with ThreadPoolExecutor(max_workers=DIFF_WORKERS) as pool:
+        return list(pool.map(run, jobs))
+
+
 def anclas_movidas(candidatas, repos=None, cache=None, cache_fechas=None):
     repos = repos_conocidos() if repos is None else list(repos)
     if not candidatas or not repos:
@@ -2222,7 +2520,7 @@ def anclas_movidas(candidatas, repos=None, cache=None, cache_fechas=None):
     guardado = leer_objeto_json(ruta_cache)
     cabezas = {r: (correr_git(r, ["rev-parse", "HEAD"]) or "").strip() for r in repos}
     commits = guardado.get("commits") if isinstance(guardado.get("commits"), dict) else {}
-    viejos = guardado.get("hunks") if guardado.get("cabezas") == cabezas and isinstance(guardado.get("hunks"), dict) else {}
+    viejos = unchanged_hunks(guardado, cabezas)
     fechas = fechas_de_anclas(candidatas, repos, cache_fechas)
     usados_commits, grupos, asignadas, por_repo = {}, {}, [], {}
 
@@ -2245,7 +2543,8 @@ def anclas_movidas(candidatas, repos=None, cache=None, cache_fechas=None):
             asignadas.append([c, repo, relativa, cuando, exacta, [al_momento] + ([inicio] if inicio else []),
                               "" if exacta else motivo])
             por_repo.setdefault(repo, set()).add(relativa)
-    historias = {repo: commits_por_archivo(repo, relativas) or {} for repo, relativas in por_repo.items()}
+    historias = {repo: cached_commits_by_file(repo, relativas, cabezas[repo]) or {}
+                 for repo, relativas in por_repo.items()}
     for _, repo, relativa, cuando, exacta, estados, _ in asignadas:
         if exacta:
             estados += [sha for sha, t in historias[repo].get(relativa, ())
@@ -2254,17 +2553,15 @@ def anclas_movidas(candidatas, repos=None, cache=None, cache_fechas=None):
         for commit in estados:
             if commit != cabezas[repo]:
                 grupos.setdefault((repo, commit), set()).add(relativa)
-    hunks = {}
+    hunks, jobs = {}, []
     for (repo, commit), relativas in grupos.items():
         faltan = sorted(r for r in relativas if f"{repo}|{commit}|{r}" not in viejos)
         hunks.update({f"{repo}|{commit}|{r}": viejos[f"{repo}|{commit}|{r}"] for r in relativas if r not in faltan})
-        for i in range(0, len(faltan), TANDA_DIFF):
-            tanda = faltan[i:i + TANDA_DIFF]
-            salida = correr_git(repo, ["-c", "core.quotePath=false", "diff", "-U0", "-M", commit, cabezas[repo], "--"]
-                                + [":(literal)" + r for r in tanda], espera=60)
-            if salida is not None:
-                hallados = hunks_de_diff(salida)
-                hunks.update({f"{repo}|{commit}|{r}": hallados.get(r, []) for r in tanda})
+        jobs += [(repo, commit, faltan[i:i + TANDA_DIFF]) for i in range(0, len(faltan), TANDA_DIFF)]
+    for (repo, commit, tanda), salida in zip(jobs, diff_hunks(jobs, cabezas)):
+        if salida is not None:
+            hallados = hunks_de_diff(salida)
+            hunks.update({f"{repo}|{commit}|{r}": hallados.get(r, []) for r in tanda})
     try:
         permisos.crear(ruta_cache.parent)
         escribir_atomico(ruta_cache, json.dumps({"cabezas": cabezas, "commits": usados_commits, "hunks": hunks},
@@ -2410,31 +2707,48 @@ def estado_del_ancla(codigo, datos, ancla, buscados, resumida):
             hallados = [x for x in hallados if x[2]]
             bien = any(envuelven) and not hallados
         opciones = []
+        loose = []
         if resumida and not bien:
             estado = "corrida"
         elif not bien:
-            for crudo, _, encontradas in hallados:
-                mejor = min(encontradas, key=lambda n: abs(n - ancla["desde"]))
-                opciones.append((abs(mejor - ancla["desde"]), mejor, crudo))
+            separation = 2 * VENTANA_ANCLA + ancla["hasta"] - ancla["desde"]
+            for crudo, bq, encontradas in hallados:
+                safe = codigo.safe_places(datos, crudo, bq, encontradas)
+                places = agrupar_opciones([(abs(n - ancla["desde"]), n, crudo) for n in sorted(set(safe or encontradas))],
+                                          separation)
+                if safe and len(places) == 1:
+                    opciones.append(min(places[0]))
+                else:
+                    loose.extend(min(g) for g in places)
         if opciones:
             estado = "corrida"
-            grupos = agrupar_opciones(opciones, 2 * VENTANA_ANCLA + ancla["hasta"] - ancla["desde"])
+            grupos = agrupar_opciones(opciones, separation)
             if len(grupos) > 1 and len(grupos[0]) == len(grupos[1]):
-                competidores = [{"por": c, "linea": m} for _, m, c in sorted(opciones, key=lambda o: o[1])]
+                competidores = [{"por": c, "linea": m} for _, m, c in sorted(min(g) for g in grupos)[:MAX_COMPETITORS]]
             else:
                 _, propuesta, por = min(grupos[0])
+        elif loose:
+            estado = "corrida"
+            competidores = [{"por": c, "linea": m} for _, m, c in sorted(loose)[:MAX_COMPETITORS]]
     if estado is None and max([ancla["hasta"]] + ancla["extras"]) > datos["total"]:
         estado = "fuera"
     return estado, propuesta, por, competidores
 
 
 def culpa_de_lineas(repo, nota, lineas):
-    argumentos = ["blame", "--line-porcelain"]
-    for n in sorted(lineas):
-        argumentos += ["-L", f"{n},{n}"]
-    salida = correr_git(repo, argumentos + ["--", os.path.relpath(nota, repo)])
-    if salida is None:
-        return {}
+    ordered = sorted(lineas)
+    resultado = {}
+    for start in range(0, len(ordered), BLAME_BATCH):
+        argumentos = ["blame", "--line-porcelain"]
+        for n in ordered[start:start + BLAME_BATCH]:
+            argumentos += ["-L", f"{n},{n}"]
+        salida = correr_git(repo, argumentos + ["--", os.path.relpath(nota, repo)], espera=BLAME_WAIT)
+        if salida is not None:
+            resultado.update(leer_culpa(salida))
+    return resultado
+
+
+def leer_culpa(salida):
     resultado = {}
     actual = None
     for linea in salida.split("\n"):
@@ -2468,7 +2782,7 @@ def historia_anclas(marcadas, repos=None):
     repos_log = sorted(pedidos)
 
     def log(repo):
-        por_archivo = commits_por_archivo(repo, pedidos[repo], espera=5.0, corto=True)
+        por_archivo = cached_commits_by_file(repo, pedidos[repo], repo_head(repo), espera=5.0, corto=True)
         if por_archivo is None:
             return None
         cambios = {}
@@ -2476,8 +2790,10 @@ def historia_anclas(marcadas, repos=None):
             cambios.setdefault(archivo.lower(), []).extend(commits)
         return cambios
 
-    tareas = [lambda c=c: culpa_de_lineas(c[0], c[1], por_nota[c]) for c in claves] + [lambda r=r: log(r) for r in repos_log]
-    resultados = en_paralelo(tareas)
+    blame = BlameCache(repo for repo, _ in claves)
+    tareas = [lambda c=c: blame.lines(c[0], c[1], por_nota[c]) for c in claves] + [lambda r=r: log(r) for r in repos_log]
+    resultados = en_paralelo(tareas, espera=BLAME_WAIT + 5)
+    blame.save()
     culpas = resultados[:len(claves)]
     registros = dict(zip(repos_log, resultados[len(claves):]))
     fecha_de = {}
@@ -2551,8 +2867,13 @@ def regla_anclas(cerebro):
             arreglo = "Revisar a mano a qué apunta la cita; si se corrige, citar por nombre para que no se vuelva a correr."
         elif ancla["estado"] == "corrida" and ancla["competidores"]:
             lugares = [f'{citar(c["por"], LARGO_CITA)} en la {c["linea"]}' for c in ancla["competidores"]]
-            texto = (f'Cita {ancla["cita"]}, pero ningún nombre de la cita aparece cerca ni en el bloque que la contiene: '
-                     f"en {donde} están lejos entre sí ({lista_humana(lugares)}), así que no propongo un número.")
+            if len(lugares) == 1:
+                texto = (f'Cita {ancla["cita"]}, pero ningún nombre de la cita aparece cerca ni en el bloque que la '
+                         f"contiene: en {donde} solo hay algo parecido ({lugares[0]}), así que no propongo un número.")
+            else:
+                texto = (f'Cita {ancla["cita"]}, pero ningún nombre de la cita aparece cerca ni en el bloque que la '
+                         f"contiene: en {donde} aparece en varios lugares ({lista_humana(lugares)}), así que no propongo "
+                         "un número.")
             if ancla["hasta"] > ancla["largo"]:
                 texto += f' Además el archivo tiene {ancla["largo"]} líneas.'
             arreglo = "Revisar a mano a qué apunta la cita; si se corrige, citar por nombre para que no se vuelva a correr."
@@ -2660,6 +2981,13 @@ def es_utf8(ruta):
     return True
 
 
+def decode_source(data):
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
 def leer_codigo(archivo):
     try:
         with open(archivo, "rb") as f:
@@ -2696,7 +3024,7 @@ def contar(como):
                    and not (con_archivo and not os.path.exists(os.path.join(e.path, con_archivo)))]
         return len(nombres), nombres
     if tipo == "cadenas_en_bloque":
-        texto = leer_codigo(como.get("archivo")).decode("latin-1")
+        texto = decode_source(leer_codigo(como.get("archivo")))
         desde = como.get("desde") or ""
         hasta = como.get("hasta") or ""
         i = texto.find(desde) if desde else -1
@@ -2724,9 +3052,9 @@ def nombres_en_bloque(texto, inicio):
 def numero_de(m):
     for grupo in m.groups() or (m.group(0),):
         if grupo:
-            limpio = re.sub(r"[.,\s]", "", grupo)
-            if limpio.isdecimal():
-                return int(limpio)
+            written = grupo.strip()
+            if re.fullmatch(r"\d+|\d{1,3}(?:[.,\s]\d{3})+", written):
+                return int(re.sub(r"\D", "", written))
     return None
 
 
@@ -2849,6 +3177,8 @@ def renglon_actual(cerebro, h, leidos):
     nodo = cerebro.por_id.get(h["nota"]) if h["nota"] else None
     if not nodo:
         return None
+    if h.get("discardKey"):
+        return h["discardKey"]
     if not h["linea"]:
         return h["texto"]
     if nodo["ruta"] not in leidos:
@@ -2897,6 +3227,7 @@ def separar_descartados(cerebro, hallazgos, descartados=None):
 def revisar(cerebro, saltos=None, filtrar=True):
     if saltos is None:
         saltos = alcance(cerebro)
+    GIT_TIMEOUTS.clear()
     rutas = Rutas(cerebro)
     en_fondo = {}
 
@@ -2915,6 +3246,7 @@ def revisar(cerebro, saltos=None, filtrar=True):
     hallazgos += regla_indice(cerebro)
     hallazgos += regla_ambiguas(cerebro)
     hallazgos += regla_frontmatter(cerebro)
+    hallazgos += rule_expiry(cerebro)
     hallazgos += regla_rutas(cerebro, rutas)
     hallazgos += regla_tamano(cerebro)
     hallazgos += regla_claude_de_subcarpeta(cerebro)
@@ -2956,6 +3288,12 @@ def revisar(cerebro, saltos=None, filtrar=True):
                                   f"La revisión de problemas ya resueltos falló: {type(error).__name__}: {error}.", ""))
     else:
         hallazgos += en_fondo.get("resuelto") or []
+    if GIT_TIMEOUTS:
+        slow = ", ".join(sorted(Path(r).name for r in GIT_TIMEOUTS))
+        hallazgos.append(hallazgo(
+            "commits", indice_principal(cerebro), None, "info",
+            f"git no contestó a tiempo en {slow}: lo que depende de sus commits (ya resuelto, anclas corridas, fechas de "
+            "renglones) puede estar incompleto.", "Volver a correr --salud con la PC más libre."))
     hallazgos.sort(key=lambda h: orden(cerebro, h))
     if filtrar:
         hallazgos, cerebro.descartados = separar_descartados(cerebro, hallazgos)
@@ -2973,6 +3311,8 @@ NOMBRE_EN_GRUPO = {"anclaCorrida": ("ancla corrida", "anclas corridas"),
                    "huellaProbable": ("huella que parece un commit", "huellas que parecen commits"),
                    "yaResuelto": ("problema que quizás ya está resuelto", "problemas que quizás ya están resueltos"),
                    "cifras": ("cifra que no coincide", "cifras que no coinciden"),
+                   "vencida": ("nota vencida", "notas vencidas"),
+                   "fechaInvalida": ("fecha de vencimiento inválida", "fechas de vencimiento inválidas"),
                    "tiempoRelativo": ("fecha relativa («ayer», «mañana»)", "fechas relativas («ayer», «mañana»)"),
                    "hecho": ("cifra de control que cambió", "cifras de control que cambiaron")}
 RENGLONES_A_LA_VISTA = 4
@@ -3121,33 +3461,59 @@ def descartados_rotos():
     return bool(error)
 
 
-def main_descartar_aviso(lugar, motivo=""):
+def lock_discards():
+    fd = tomar_candado(str(DESCARTADOS.with_suffix(".lock")), DISCARD_LOCK_WAIT)
+    if fd is None and hay_candados():
+        print("Error: otro descarte está guardando y no terminó; volvé a probar en un momento.")
+        return False, None
+    return True, fd
+
+
+def main_descartar_aviso(lugares, motivo=""):
     if descartados_rotos():
         return 2
-    ruta, linea = lugar_pedido(lugar)
-    cerebro = nucleo.desde_disco()
-    clave = nucleo.normalizar(ruta)
-    aca = [h for h in revisar(cerebro, filtrar=False) if h["nota"] in cerebro.por_id and h["linea"] == linea
-           and nucleo.normalizar(cerebro.por_id[h["nota"]]["ruta"]) == clave]
+    lugares = [lugares] if isinstance(lugares, str) else list(lugares)
+    similar_needed = any(lugar_pedido(lugar)[1] is None for lugar in lugares)
+    cerebro = nucleo.desde_disco(con_parecidas=similar_needed, con_entidades=False)
+    todos = revisar(cerebro, filtrar=False)
     leidos = {}
-    elegidos = [(h, c) for h in aca for c in [clave_descarte(cerebro, h, leidos)] if c]
+    elegidos = []
+    failed = False
+    for lugar in lugares:
+        ruta, linea = lugar_pedido(lugar)
+        clave = nucleo.normalizar(ruta)
+        aca = [h for h in todos if h["nota"] in cerebro.por_id and h["linea"] == linea
+               and nucleo.normalizar(cerebro.por_id[h["nota"]]["ruta"]) == clave]
+        nuevos = [(h, c) for h in aca for c in [clave_descarte(cerebro, h, leidos)] if c]
+        elegidos += nuevos
+        if not nuevos:
+            failed = True
+            print("Error: " + ("solo se descartan los «para revisar» (las sospechas del médico); los avisos y los graves "
+                               "son problemas concretos y se arreglan en la nota (si una ruta falta a propósito, decilo en "
+                               "el mismo renglón)." if aca else
+                               f"el médico no marca nada en {lugar.strip()}. Copiá RUTA:LÍNEA tal como sale en "
+                               f"{configuracion.comando()} --salud."))
     if not elegidos:
-        print("Error: " + ("solo se descartan los «para revisar» (las sospechas del médico); los avisos y los graves son "
-                           "problemas concretos y se arreglan en la nota (si una ruta falta a propósito, decilo en el "
-                           "mismo renglón)." if aca else
-                           f"el médico no marca nada en {lugar.strip()}. Copiá RUTA:LÍNEA tal como sale en "
-                           f"{configuracion.comando()} --salud."))
         return 2
-    lista = cargar_descartados()
-    ya = {clave_guardada(d) for d in lista}
-    for h, c in elegidos:
-        if c not in ya:
-            lista.append({"regla": h["regla"], "ruta": cerebro.por_id[h["nota"]]["ruta"], "linea": h["linea"] or 0,
-                          "huella": c[2], "motivo": motivo.strip()[:300], "fecha": time.strftime("%Y-%m-%d")})
-        print(f'Descartado: {ETIQUETA[h["tono"]].strip()} {donde_esta(cerebro, h)} — {citar(h["texto"], 160)} '
-              "Ya no sale en --salud, la página ni la pista; si ese renglón cambia, vuelve a revisarse.")
-    guardar_descartados(lista)
-    return 0
+    locked, fd = lock_discards()
+    if not locked:
+        return 2
+    try:
+        if descartados_rotos():
+            return 2
+        lista = cargar_descartados()
+        ya = {clave_guardada(d) for d in lista}
+        for h, c in elegidos:
+            if c not in ya:
+                ya.add(c)
+                lista.append({"regla": h["regla"], "ruta": cerebro.por_id[h["nota"]]["ruta"], "linea": h["linea"] or 0,
+                              "huella": c[2], "motivo": motivo.strip()[:300], "fecha": time.strftime("%Y-%m-%d")})
+            print(f'Descartado: {ETIQUETA[h["tono"]].strip()} {donde_esta(cerebro, h)} — {citar(h["texto"], 160)} '
+                  "Ya no sale en --salud, la página ni la pista; si ese renglón cambia, vuelve a revisarse.")
+        guardar_descartados(lista)
+    finally:
+        soltar_candado(fd)
+    return 2 if failed else 0
 
 
 def main_descartados():
@@ -3155,7 +3521,8 @@ def main_descartados():
     if not lista:
         print("No hay avisos del médico descartados a mano.")
         return 0
-    cerebro = nucleo.desde_disco()
+    cerebro = nucleo.desde_disco(con_parecidas=any(d["regla"] == "memoriasParecidas" for d in lista),
+                                 con_entidades=False)
     leidos = {}
     vigentes = {}
     for h in revisar(cerebro, filtrar=False):
@@ -3181,12 +3548,20 @@ def main_recuperar_aviso(lugar):
     if descartados_rotos():
         return 2
     ruta, linea = lugar_pedido(lugar)
-    lista = cargar_descartados()
     clave = nucleo.normalizar(ruta)
-    quedan = [d for d in lista if not (nucleo.normalizar(d["ruta"]) == clave and (d.get("linea") or None) == linea)]
-    if len(quedan) == len(lista):
-        print(f"Error: no hay ningún aviso descartado en {lugar.strip()} ({configuracion.comando()} --descartados los lista).")
+    locked, fd = lock_discards()
+    if not locked:
         return 2
-    guardar_descartados(quedan)
+    try:
+        lista = cargar_descartados()
+        quedan = [d for d in lista
+                  if not (nucleo.normalizar(d["ruta"]) == clave and (d.get("linea") or None) == linea)]
+        if len(quedan) == len(lista):
+            print(f"Error: no hay ningún aviso descartado en {lugar.strip()} "
+                  f"({configuracion.comando()} --descartados los lista).")
+            return 2
+        guardar_descartados(quedan)
+    finally:
+        soltar_candado(fd)
     print(f"Listo: {cantidad(len(lista) - len(quedan), 'aviso vuelve', 'avisos vuelven')} a salir en {lugar.strip()}.")
     return 0

@@ -1,56 +1,59 @@
-# Cómo colaborar
+**English** | [Español](CONTRIBUTING.es.md)
 
-Gracias por querer sumar. Neuromapa es chico a propósito: Python estándar y una página HTML. Estas son las reglas
-de la casa y el porqué de cada una. (Contributions in English are welcome too.)
+# How to contribute
 
-## Antes de cambiar algo
+Thanks for wanting to help. Neuromapa is small on purpose: standard Python and one HTML page. These are the house
+rules and the reason for each one. (Contributions in Spanish are welcome too.)
 
-- Para algo más que un arreglo chico, abrí primero un issue y contá qué querés hacer.
-- Leé [docs/como-funciona.md](docs/como-funciona.md): las piezas, los hooks, el registro en vivo y la configuración.
+## Before changing anything
 
-## Probar
+- For anything bigger than a small fix, open an issue first and say what you want to do.
+- Read [docs/how-it-works.md](docs/how-it-works.md): the pieces, the hooks, the live log and the configuration.
+
+## Testing
 
 ```
 python3 herramientas/prueba_humo.py
 ```
 
-(En Windows, `py -3 herramientas/prueba_humo.py`.) Arma notas inventadas en una carpeta temporal y revisa todo (el hook, el médico, el buscador, el servidor, la demo,
-los lanzadores con Git Bash y con PowerShell) sin tocar tus notas. Tiene que dar todo bien antes de mandar un
-cambio. Las mismas pruebas corren en GitHub con Windows, Linux y Mac, en Python 3.10 y 3.13.
+(On Windows, `py -3 herramientas/prueba_humo.py`.) It builds made-up notes in a temporary folder and checks everything
+(the hooks, the doctor, the search, the server, the demo, the launchers with Git Bash and with PowerShell) without
+touching your notes. Everything has to pass before you send a change. The same tests run on GitHub with Windows, Linux
+and Mac, on Python 3.10 and 3.13.
 
-Para ver el mapa con notas inventadas: `sh bin/neuromapa abrir --demo`, o `bin\neuromapa.cmd abrir --demo` en Windows
-(ver [demo/LEEME.md](demo/LEEME.md)).
+To see the map with made-up notes: `sh bin/neuromapa abrir --demo`, or `bin\neuromapa.cmd abrir --demo` on Windows
+(see [demo/LEEME.md](demo/LEEME.md), in Spanish).
 
-## Las reglas y por qué
+## The rules and why
 
-- **Solo la biblioteca estándar de Python 3.10 o más nuevo.** Nada que instalar: es una herramienta que corre en
-  cada paso de Claude Code y tiene que andar en cualquier PC. d3 y marked van en `vendor/`, sin cambios.
-- **Los nombres van en castellano**, igual que los mensajes. Mezclar idiomas en un mismo archivo confunde más que
-  cualquiera de los dos.
-- **Casi sin comentarios en el código.** El código tiene que decir qué hace con buenos nombres; el porqué de cada
-  cambio va en el mensaje del commit, que es donde se busca la historia. Un comentario vale cuando algo sería
-  imposible de entender sin él (por ejemplo, un truco del sistema operativo).
-- **Finales de línea LF**, salvo los `.cmd` y `.bat`, que van CRLF y solo ASCII: con LF o con tildes, `cmd` los lee
-  mal en una consola UTF-8. `.editorconfig` y `.gitattributes` ya lo dicen.
-- **Los hooks nunca guardan texto.** El registro en vivo guarda rutas, tipos de herramienta y cantidades; nunca
-  mensajes, comandos, búsquedas ni direcciones web completas. Cualquier campo nuevo pasa por esa vara, y la prueba de
-  humo lo revisa con un texto secreto.
-- **Los hooks no rompen Claude Code.** Ante cualquier error terminan con 0 y sin imprimir nada que no sea su JSON.
-  Para ver esos errores mientras probás, `NEUROMAPA_DEPURAR=1` los muestra en la salida de errores.
+- **Only the standard library of Python 3.10 or newer.** Nothing to install: it is a tool that runs on every Claude
+  Code step and has to work on any PC. d3 and marked live in `vendor/`, unchanged.
+- **New identifiers are in English** (classes, functions, methods, variables, constants, parameters), since 2026-11-23.
+  Old code with Spanish names stays as it is: it is not renamed. Commit messages, documentation and the interface
+  texts stay in the product's language (Spanish for now).
+- **Almost no comments in the code.** The code has to say what it does through good names; the reason for each
+  change goes in the commit message, which is where history gets looked up. A comment is worth it when something would
+  be impossible to understand without it (for example, an operating-system trick).
+- **LF line endings**, except for `.cmd` and `.bat`, which are CRLF and ASCII only: with LF or with accents, `cmd`
+  reads them wrong in a UTF-8 console. `.editorconfig` and `.gitattributes` already say so.
+- **Hooks never store text.** The live log keeps paths, tool types and counts; never messages, commands, searches or
+  full web addresses. Any new field has to pass that bar, and the smoke test checks it with a secret text.
+- **Hooks don't break Claude Code.** On any error they exit with 0 and print nothing but their JSON. To see those
+  errors while you test, `NEUROMAPA_DEPURAR=1` shows them on the error output.
 
-## Commits y pull requests
+## Commits and pull requests
 
-- Un commit por cambio. El mensaje dice qué estaba mal y por qué el cambio lo arregla, y cómo lo probaste.
-- Si el cambio arregla un error, sumá una prueba que falle sin el arreglo. Las pruebas están en `herramientas/humo/`,
-  una parte por tema (`ordenar_notas.py`, `busqueda.py`…, y lo común en `base.py`); `herramientas/prueba_humo.py` es la
-  entrada que las corre en orden. Una prueba nueva va en la función `revisar_…` de su tema, o en una nueva que se suma a
-  la lista de `main`.
+- One commit per change. The message says what was wrong, why the change fixes it, and how you tested it.
+- If the change fixes a bug, add a test that fails without the fix. The tests are in `herramientas/humo/`, one part
+  per topic (`ordenar_notas.py`, `busqueda.py`…, with the shared code in `base.py`); `herramientas/prueba_humo.py` is
+  the entry point that runs them in order. A new test goes in the `revisar_…` function of its topic, or in a new one
+  added to the list in `main`.
 
-## Sacar una versión
+## Making a release
 
-- Subí `version` en `.claude-plugin/plugin.json`, que es el único lugar donde está (`neuromapa --version` lo lee de
-  ahí), y anotá los cambios en `CHANGELOG.md` bajo ese número. Claude Code usa ese número para saber si hay algo
-  nuevo: si no sube, `claude plugin update` puede decir que ya está al día y no traer los cambios.
-- `claude plugin tag` crea la etiqueta `neuromapa--v<versión>` y revisa antes que el manifiesto y el marketplace
-  coincidan.
-- Para un problema de seguridad, no abras un issue: mirá [SECURITY.md](SECURITY.md).
+- Bump `version` in `.claude-plugin/plugin.json`, the only place it lives (`neuromapa --version` reads it from there),
+  and note the changes in `CHANGELOG.md` under that number. Claude Code uses that number to know whether there is
+  anything new: if it doesn't go up, `claude plugin update` may say you are already up to date and bring nothing.
+- `claude plugin tag` creates the `neuromapa--v<version>` tag and first checks that the manifest and the marketplace
+  agree.
+- For a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).

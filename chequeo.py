@@ -52,7 +52,8 @@ def revisar_notas(config):
     import cerebro as nucleo
     total, de_memoria, vacias = 0, 0, []
     for fuente in nucleo.FUENTES:
-        cuantas = sum(len(nucleo.listar(raiz, recursivo, False)) for raiz, recursivo, _ in fuente["raices"])
+        cuantas = sum(1 for raiz, recursivo, _ in fuente["raices"]
+                      for ruta in nucleo.listar(raiz, recursivo, False) if not nucleo.excluido(ruta))
         total += cuantas
         if fuente.get("memoria"):
             de_memoria += cuantas

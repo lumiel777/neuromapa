@@ -20,13 +20,17 @@ def correr(argumentos):
         sys.argv = ["neuromapa abrir", "--apagar-solo"] + argumentos[1:]
         import servidor
         return servidor.main()
+    if argumentos[:1] == ["init"]:
+        import init_wizard
+        return init_wizard.run(argumentos[1:])
     if "chequeo" in argumentos[:1] or "--chequeo" in argumentos:
-        sys.argv = ["neuromapa chequeo"] + [a for a in argumentos if a in ("--demo",)]
+        sys.argv = ["neuromapa chequeo"] + [a for a in argumentos if a in ("--demo", "--demo-en")]
         import chequeo
         return chequeo.main()
     sys.argv = ["neuromapa"] + argumentos
     import cerebro
-    return cerebro.main(epilogo="Para ver el mapa en el navegador: neuromapa abrir (con --demo, el de las notas inventadas).")
+    return cerebro.main(epilogo="Para ver el mapa en el navegador: neuromapa abrir (con --demo o --demo-en, el de las notas inventadas, en español o en inglés). "
+                          "Para armar tu config.json sin editar JSON: neuromapa init.")
 
 
 if __name__ == "__main__":

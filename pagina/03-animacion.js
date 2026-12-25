@@ -356,6 +356,7 @@
     paradas.forEach(p => g.addColorStop(p[0], aRgba(color, p[1])));
     c.fillStyle = g;
     c.fillRect(0, 0, lado, lado);
+    if (anim.sprites.size >= 600) anim.sprites.clear();
     anim.sprites.set(clave, s);
     return s;
   }
@@ -665,17 +666,19 @@
   }
 
   const centroPant = { x: 0, y: 0 };
-  function curvaEntre(x0, y0, x1, y1) {
+  function curvaEntre(x0, y0, x1, y1, out = [0, 0]) {
     const mx = (x0 + x1) / 2;
     const my = (y0 + y1) / 2;
     const vx = centroPant.x - mx;
     const vy = centroPant.y - my;
     const dc = Math.hypot(vx, vy) || 1;
     const m = Math.min(dc * 0.4, Math.hypot(x1 - x0, y1 - y0) * 0.32);
-    return [mx + vx / dc * m, my + vy / dc * m];
+    out[0] = mx + vx / dc * m;
+    out[1] = my + vy / dc * m;
+    return out;
   }
 
-  function curvaPor(x0, y0, x1, y1, vx, vy) {
+  function curvaPor(x0, y0, x1, y1, vx, vy, out = [0, 0]) {
     const mx = (x0 + x1) / 2;
     const my = (y0 + y1) / 2;
     const L = Math.hypot(x1 - x0, y1 - y0) || 1;
@@ -683,7 +686,9 @@
     const uy = (y1 - y0) / L;
     const a = Math.max(-0.2 * L, Math.min(0.2 * L, 1.6 * ((vx - mx) * ux + (vy - my) * uy)));
     const b = Math.max(-0.4 * L, Math.min(0.4 * L, 1.6 * ((vy - my) * ux - (vx - mx) * uy)));
-    return [mx + a * ux - b * uy, my + a * uy + b * ux];
+    out[0] = mx + a * ux - b * uy;
+    out[1] = my + a * uy + b * ux;
+    return out;
   }
 
   function lobuloDe(n) {
@@ -731,9 +736,9 @@
     return out;
   }
 
-  function controlCurva(a, b) {
+  function controlCurva(a, b, out) {
     const k = ranuraVia(a, b);
-    if (k < 0) return curvaEntre(a._sx, a._sy, b._sx, b._sy);
+    if (k < 0) return curvaEntre(a._sx, a._sy, b._sx, b._sy, out);
     const R = cerebro.rutas;
     if (R.marca[k] !== cuadroVia) {
       const v = viaMundo(k, R.tmp);
@@ -742,7 +747,7 @@
       R.py[k] = p.y * transformacion.k + transformacion.y;
       R.marca[k] = cuadroVia;
     }
-    return curvaPor(a._sx, a._sy, b._sx, b._sy, R.px[k], R.py[k]);
+    return curvaPor(a._sx, a._sy, b._sx, b._sy, R.px[k], R.py[k], out);
   }
 
   const puntoCurva = (p0, p1, p2, t) => { const u = 1 - t; return u * u * p0 + 2 * u * t * p1 + t * t * p2; };

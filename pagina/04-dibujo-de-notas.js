@@ -671,9 +671,11 @@
 
   const choca = (caja, cajas) => cajas.some(r => caja[0] < r[2] && caja[2] > r[0] && caja[1] < r[3] && caja[3] > r[1]);
 
+  const notesOnScreen = [];
+
   function tapaOtroGrupo(caja, grupo) {
-    for (const n of nodosVisibles) {
-      if (!n._en || n.grupo === grupo) continue;
+    for (const n of notesOnScreen) {
+      if (n.grupo === grupo) continue;
       const r = n._sr + 2;
       if (n._sx + r > caja[0] && n._sx - r < caja[2] && n._sy + r > caja[1] && n._sy - r < caja[3]) return true;
     }
@@ -834,6 +836,30 @@
     return { plan, carteles: ubicarCarteles(carteles, extras && extras.length ? colocadas.concat(extras) : colocadas) };
   }
 
+  let depthOrder = [];
+  let depthSource = null;
+
+  function visibleByDepth() {
+    if (depthSource !== nodosVisibles) {
+      depthSource = nodosVisibles;
+      depthOrder = nodosVisibles.slice();
+      depthOrder.forEach((n, i) => { n._index = i; });
+    }
+    return depthOrder.sort((a, b) => a._prof - b._prof || a._index - b._index);
+  }
+
+  const edgeControl = [0, 0];
+
+  function edgeGroupKey(edge, color, level, use) {
+    if (edge._keyColor !== color || edge._keyLevel !== level || edge._keyUse !== use) {
+      edge._keyColor = color;
+      edge._keyLevel = level;
+      edge._keyUse = use;
+      edge._key = color + '|' + level + '|' + use;
+    }
+    return edge._key;
+  }
+
   function dibujar(ahora) {
     const t = transformacion;
     const k = t.k;
@@ -863,15 +889,15 @@
     const empuja = gestos.hay && !!neuronasGL && !!cerebro;
     const cortina = !!gestos.barrido;
     const dof = camara.dof > 0.01 ? camara.dof : 0;
-    let enPantalla = 0;
+    notesOnScreen.length = 0;
     for (const n of nodosVisibles) {
-      const p = proyectar(n.x, n.y, n.z || 0);
+      const p = projectInto(noteProjection, n.x, n.y, n.z || 0, cA, sA, cT, sT);
       const px = p.x;
       const py = p.y;
       n._cortina = cortina ? cortinaEn(n) : 0;
       if (empuja) {
         empujar(n.x, n.y, n.z || 0);
-        const q = proyectar(EMP[0], EMP[1], EMP[2]);
+        const q = projectInto(pushedProjection, EMP[0], EMP[1], EMP[2], cA, sA, cT, sT);
         n._sx = q.x * k + t.x;
         n._sy = q.y * k + t.y;
       } else {
@@ -889,7 +915,7 @@
       n._sr = Math.max(1.6, n.r * escalaR * p.f);
       n._en = n._sx > -80 && n._sx < ancho + 80 && n._sy > -80 && n._sy < alto + 80;
       if (n._en) {
-        enPantalla++;
+        notesOnScreen.push(n);
         orientar(n, cA, sA, cT, sT);
         n._alcance = alcanceSoma(n);
       }
@@ -902,7 +928,7 @@
       if (py < g.top) g.top = py;
       if (py > g.fondo) g.fondo = py;
     }
-    anim.masivo = enPantalla > MASIVO || anim.masivoForzado;
+    anim.masivo = notesOnScreen.length > MASIVO || anim.masivoForzado;
     centrosGrupo.clear();
     porGrupo.forEach((g, id) => centrosGrupo.set(id, g));
     if (recMueve) anim.escenaHasta = Math.max(anim.escenaHasta, ahora + 34);
@@ -1029,18 +1055,14 @@
         const color = especial ? colores[info.tinta] : colorDe(a);
         const nivel = info.porPeso ? nivelPeso(l) : 0;
         const uso = mielina ? nivelUso(l._mielina) : 0;
-        const llave = color + '|' + nivel + '|' + uso;
-        let camino = caminos.get(llave);
-        if (!camino) caminos.set(llave, camino = new Path2D());
-        const [qx, qy] = controlCurva(a, b);
-        camino.moveTo(a._sx, a._sy);
-        camino.quadraticCurveTo(qx, qy, b._sx, b._sy);
+        const llave = edgeGroupKey(l, color, nivel, uso);
+        let group = caminos.get(llave);
+        if (!group) caminos.set(llave, group = { path: new Path2D(), color, level: nivel, use: uso });
+        controlCurva(a, b, edgeControl);
+        group.path.moveTo(a._sx, a._sy);
+        group.path.quadraticCurveTo(edgeControl[0], edgeControl[1], b._sx, b._sy);
       }
-      for (const [llave, camino] of caminos) {
-        const partes = llave.split('|');
-        const color = partes[0];
-        const nivel = Number(partes[1]);
-        const uso = Number(partes[2]);
+      for (const { path: camino, color, level: nivel, use: uso } of caminos.values()) {
         lc.strokeStyle = color;
         if (especial) {
           lc.globalAlpha = Math.min(1, alfaBase * (1 + 0.5 * uso));
@@ -1115,7 +1137,7 @@
 
     const etiquetas = planearEtiquetas(focoActual, k, carteles, ahora, ocupadasExtra);
 
-    const enOrden = giro.ang || giro.tilt ? nodosVisibles.slice().sort((a, b) => a._prof - b._prof) : nodosVisibles;
+    const enOrden = giro.ang || giro.tilt ? visibleByDepth() : nodosVisibles;
     for (const n of enOrden) {
       if (!n._en || (hay && foco.nodos.has(n))) continue;
       dibujarNodo(n, (hay ? atenuarNodo : 1) * (n._luz === undefined ? 1 : n._luz), false);
@@ -1324,6 +1346,24 @@
     const D2 = Y * Math.sin(ti) + D * Math.cos(ti);
     const f = giro.F / (giro.F - D2) * e;
     return { x: giro.cx + X * f + (libre ? giro.px : 0), y: giro.cy + Y2 * f + (libre ? giro.py : 0), f, d: D2 };
+  }
+
+  const noteProjection = { x: 0, y: 0, f: 1, d: 0 };
+  const pushedProjection = { x: 0, y: 0, f: 1, d: 0 };
+
+  function projectInto(out, x, y, z, cosA, sinA, cosT, sinT) {
+    const dx = x - giro.cx;
+    const X = dx * cosA + z * sinA;
+    const D = -dx * sinA + z * cosA;
+    const Y = y - giro.cy;
+    const Y2 = Y * cosT - D * sinT;
+    const D2 = Y * sinT + D * cosT;
+    const f = giro.F / (giro.F - D2) * giro.esc;
+    out.x = giro.cx + X * f + giro.px;
+    out.y = giro.cy + Y2 * f + giro.py;
+    out.f = f;
+    out.d = D2;
+    return out;
   }
 
   function desproyectar(px, py, z) {

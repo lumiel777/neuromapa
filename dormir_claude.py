@@ -95,8 +95,17 @@ def negadas():
     return [f"Read(//{p})" for p in patrones]
 
 
-def ajustes(herramientas):
-    return {"permissions": {"allow": [h for h in herramientas.split(",") if h], "deny": negadas()}, "hooks": {}}
+def read_rule(folder):
+    path = os.path.abspath(folder).replace("\\", "/")
+    drive = re.match(r"([A-Za-z]):", path)
+    if drive:
+        path = drive.group(1).lower() + path[2:]
+    return f"Read(//{path.strip('/')}/**)"
+
+
+def ajustes(herramientas, carpetas=()):
+    allow = [read_rule(c) for c in carpetas] if herramientas else []
+    return {"permissions": {"allow": allow, "deny": negadas()}, "hooks": {}}
 
 
 def motivo(datos):
@@ -110,7 +119,7 @@ def motivo(datos):
 
 def llamar(claude, pedido, esquema, modelo, tope, herramientas="", carpetas=(), turnos=TURNOS_PARES, sistema=SISTEMA):
     orden = [claude, "-p", "--setting-sources", "project", "--strict-mcp-config", "--tools", herramientas,
-             "--settings", json.dumps(ajustes(herramientas)), "--permission-mode", "dontAsk", "--disable-slash-commands",
+             "--settings", json.dumps(ajustes(herramientas, carpetas)), "--permission-mode", "dontAsk", "--disable-slash-commands",
              "--no-session-persistence", "--system-prompt", sistema, "--model", modelo,
              "--max-budget-usd", f"{tope:.2f}", "--max-turns", str(turnos), "--output-format", "json",
              "--json-schema", json.dumps(esquema)]
@@ -322,7 +331,9 @@ def candidatos(cerebro):
                 comunes = na["nombres"][a[1]] & nb["nombres"][b[1]] & raros
                 if len(comunes) < MINIMO_EN_COMUN:
                     continue
-                g = grupos.setdefault((a[0], b[0], a[1] // TRAMO, b[1] // TRAMO), {"a": set(), "b": set(), "comunes": set()})
+                g = grupos.setdefault((a[0], b[0], a[1] // TRAMO, b[1] // TRAMO),
+                                      {"a": set(), "b": set(), "comunes": set(), "pairs": set()})
+                g["pairs"].add((a[1], b[1]))
                 g["a"].add(a[1])
                 g["b"].add(b[1])
                 g["comunes"] |= comunes
@@ -332,6 +343,7 @@ def candidatos(cerebro):
         pa, pb = pasaje(na["renglones"], min(g["a"]), max(g["a"])), pasaje(nb["renglones"], min(g["b"]), max(g["b"]))
         salida.append({"a": na, "b": nb, "pa": pa, "pb": pb, "comunes": len(g["comunes"]),
                        "hermanas": bool(parecidas.hermanas(na["nodo"]["ruta"], nb["nodo"]["ruta"])),
+                       "pairs": {(i, j): link_of(na, i, nb, j) for i, j in g["pairs"]},
                        "clave": huella(na["nodo"]["ruta"], pa["renglones"], nb["nodo"]["ruta"], pb["renglones"])})
     salida.sort(key=lambda c: c["clave"])
     salida.sort(key=lambda c: max(c["a"]["nodo"]["modificado"] or "", c["b"]["nodo"]["modificado"] or ""), reverse=True)
@@ -342,11 +354,63 @@ def candidatos(cerebro):
         par = (c["a"]["nodo"]["id"], c["b"]["nodo"]["id"])
         rangos = (c["pa"]["desde"], c["pa"]["desde"] + len(c["pa"]["renglones"]),
                   c["pb"]["desde"], c["pb"]["desde"] + len(c["pb"]["renglones"]))
-        if any(r[0] < rangos[1] and rangos[0] < r[1] and r[2] < rangos[3] and rangos[2] < r[3] for r in tomados.get(par, ())):
+        kept = next((k for r, k in tomados.get(par, ()) if r[0] < rangos[1] and rangos[0] < r[1]
+                     and r[2] < rangos[3] and rangos[2] < r[3]), None)
+        if kept:
+            a0, b0 = kept["pa"]["desde"] - 1, kept["pb"]["desde"] - 1
+            kept["pairs"].update({(i, j): link for (i, j), link in c["pairs"].items()
+                                  if 0 <= i - a0 < len(kept["pa"]["renglones"]) and 0 <= j - b0 < len(kept["pb"]["renglones"])})
             continue
-        tomados.setdefault(par, []).append(rangos)
+        tomados.setdefault(par, []).append((rangos, c))
         elegidos.append(c)
+    for c in elegidos:
+        c["links"] = set(c.pop("pairs").values())
+        c["legacy"], c["clave"] = c["clave"], huella(sorted(c["links"]))
     return elegidos
+
+
+def link_of(na, i, nb, j):
+    return huella(na["nodo"]["ruta"], na["renglones"][i].strip(), nb["nodo"]["ruta"], nb["renglones"][j].strip())
+
+
+def stored_verdict(c, verdict):
+    stored = dict(verdict, links=sorted(c["links"]))
+    if stored.get("choca"):
+        stored.update(ta=c["pa"]["renglones"][stored["a"]], tb=c["pb"]["renglones"][stored["b"]])
+    return stored
+
+
+def adopt_old_verdicts(pares, lista):
+    for c in lista:
+        old = pares.get(c["legacy"])
+        if not isinstance(old, dict) or "links" in old:
+            continue
+        del pares[c["legacy"]]
+        if old.get("choca") and not (old.get("a", -1) < len(c["pa"]["renglones"])
+                                     and old.get("b", -1) < len(c["pb"]["renglones"])):
+            continue
+        pares[c["clave"]] = stored_verdict(c, old)
+
+
+def what_is_known(lista, pares):
+    by_link = {}
+    for v in pares.values():
+        for link in v.get("links") or ():
+            by_link.setdefault(link, []).append(v)
+    pending, clashes = [], []
+    for c in lista:
+        covered = set()
+        for link in sorted(c["links"]):
+            for v in by_link.get(link, ()):
+                if not v.get("choca"):
+                    covered.add(link)
+                elif v.get("ta") in c["pa"]["renglones"] and v.get("tb") in c["pb"]["renglones"]:
+                    covered.add(link)
+                    clashes.append((c, dict(v, a=c["pa"]["renglones"].index(v["ta"]),
+                                            b=c["pb"]["renglones"].index(v["tb"]))))
+        if not c["links"] <= covered:
+            pending.append(c)
+    return pending, clashes
 
 
 def fecha_corta(texto):
@@ -417,7 +481,7 @@ def propuesta_par(c, v):
     cierre = " Parece al día lo de allá." if v["vigente"] else " No está claro cuál está al día."
     return dict(lugar(vieja[0], vieja[1]), tipo="mirar", regla="contradiccion", antes=vieja[2],
                 otra={"ruta": otra[0]["nodo"]["ruta"], "linea": otra[1], "antes": otra[2]},
-                texto=f'Puede contradecir a {otra[0]["nodo"]["ruta"]}:{otra[1]} (lo vio Claude): {v["por_que"]}{cierre}',
+                texto=f'Puede contradecir a {otra[0]["nodo"]["ruta"]}:{otra[1]} (lo vio Claude).{cierre}', por_que=v["por_que"],
                 arreglo="")
 
 
@@ -425,7 +489,8 @@ def propuesta_resuelta(p, v, renglon, linea):
     return {"ruta": p["ruta"], "linea": linea, "memoria": p.get("memoria"), "proyecto": p.get("proyecto", ""),
             "tipo": "marca", "regla": "yaResuelto", "antes": renglon, "viejo": "",
             "nuevo": f' ✅ Resuelto el {v["dia"]} (`{v["sha"]}`).',
-            "porque": f'Claude lo comprobó en el código: {v["por_que"].rstrip(".")} (prueba: {v["prueba"]}).'}
+            "porque": f'Claude lo comprobó en el código: {citar(v["por_que"].rstrip("."), LARGO_POR_QUE)} '
+                      f'(prueba: {v["prueba"]}).'}
 
 
 def podar(registro, ahora, vigentes=()):
@@ -501,10 +566,12 @@ def revisar(cerebro, propuestas, memo, opciones, ahora, llamar_a=None, repos=Non
             reemplazos[p["id"]] = propuesta_resuelta(p, v, renglones[fin], fin + 1)
         else:
             reemplazos[p["id"]] = dict(p, claude={k: v[k] for k in ("veredicto", "por_que", "prueba") if k in v})
-    pares = memo.get("pares") or {}
+    pares = dict(memo.get("pares") or {})
     lista = candidatos(cerebro)
-    pares = podar(pares, ahora, (c["clave"] for c in lista))
-    pendientes = [c for c in lista if c["clave"] not in pares]
+    adopt_old_verdicts(pares, lista)
+    current = set().union(*(c["links"] for c in lista))
+    pares = podar(pares, ahora, (k for k, v in pares.items() if isinstance(v, dict) and current & set(v.get("links") or ())))
+    pendientes = what_is_known(lista, pares)[0]
     revisados_pares = 0
     while pendientes and not estado["parar"] and queda() >= MINIMO_PARA_LLAMAR and time.time() < hasta:
         lote, pendientes = pendientes[:PARES_POR_LLAMADA], pendientes[PARES_POR_LLAMADA:]
@@ -515,12 +582,17 @@ def revisar(cerebro, propuestas, memo, opciones, ahora, llamar_a=None, repos=Non
         por_numero = {r.get("par"): r for r in respuesta.get("pares") or () if isinstance(r, dict)}
         for i, c in enumerate(lote, 1):
             if i in por_numero:
-                pares[c["clave"]] = dict(veredicto_par(por_numero[i], c), t=ahora)
+                pares[c["clave"]] = dict(stored_verdict(c, veredicto_par(por_numero[i], c)), t=ahora)
                 revisados_pares += 1
-    nuevas = [propuesta_par(c, pares[c["clave"]]) for c in lista if pares.get(c["clave"], {}).get("choca")
-              and not RE_NIEGA.search(pares[c["clave"]].get("por_que") or "")]
+    left, clashes = what_is_known(lista, pares)
+    found = {}
+    for c, v in clashes:
+        if not RE_NIEGA.search(v.get("por_que") or ""):
+            p = propuesta_par(c, v)
+            found.setdefault((p["ruta"], p["antes"], p["otra"]["ruta"], p["otra"]["antes"]), p)
+    nuevas = list(found.values())
     gastos[hoy(ahora)] = round(gastos.get(hoy(ahora), 0.0) + estado["gastado"], 4)
-    faltan = sum(1 for c in lista if c["clave"] not in pares)
+    faltan = len(left)
     memo.update(resueltos=resueltos, pares=pares, gasto=gastos,
                 ultima={"t": ahora, "modelo": modelo, "tope": tope, "gasto": round(estado["gastado"], 4),
                         "preguntas": estado["preguntas"], "resueltos": revisados_resueltos, "pares": revisados_pares,

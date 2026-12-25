@@ -8,7 +8,7 @@ from registro import numero
 from aprender_comun import (APOYO, ARCHIVO, A_MANO, CODE_SUPPORT, COLA, FUERZA_CODIGO, FUERZA_MINIMA, HISTORY_WEIGHT, MEDIA_RECIENTE,
                             MINIMO_PROYECTO,
                             MOSTRADAS_MINIMAS, PARTES_CORTO, PARTE_PROYECTO, PESO_GENERAL, PESO_RECIENTE, PREMIO_PISTA,
-                            RECIENTE, TOQUES, VECINOS, VERSION, clave, en_vivo, es_de_codigo, es_nota, es_temporal, nombre, prendido,
+                            READABLE_VERSIONS, RECIENTE, TOQUES, VECINOS, clave, en_vivo, es_de_codigo, es_nota, es_temporal, nombre, prendido,
                             learned_genes, proyecto_de, pruebas, raices, raiz_de, rutas_de, util)
 from aprender_memoria import Memoria
 
@@ -345,7 +345,7 @@ def cargar(carpeta=None):
     datos = leer_objeto_json(ruta)
     try:
         aprendido = (Aprendido(memoria=Memoria(datos, genes=learned_genes(carpeta)))
-                     if datos.get("version") == VERSION else None)
+                     if datos.get("version") in READABLE_VERSIONS else None)
     except (TypeError, ValueError, AttributeError):
         aprendido = None
     _cache[str(ruta)] = (firma, aprendido)

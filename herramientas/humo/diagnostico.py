@@ -69,6 +69,25 @@ def revisar_descartes(t):
         codigo, dicho = correr(medico.main_descartar_aviso, medico.donde_esta(cerebro, grave))
         probar("solo se descartan los «para revisar»: un aviso concreto (ruta, enlace, commit) no",
                codigo == 2 and "solo se descartan" in dicho and len(medico.cargar_descartados()) == 1, dicho)
+        others = [h for h in todos if h["tono"] in medico.TONOS_DESCARTABLES and h["linea"] and h["nota"]
+                  and (h["nota"], h["linea"]) != (elegido["nota"], elegido["linea"])]
+        if others:
+            medico.guardar_descartados([])
+            runs = []
+            saved_review = medico.revisar
+            medico.revisar = lambda *a, **k: runs.append(1) or saved_review(*a, **k)
+            try:
+                codigo, dicho = correr(medico.main_descartar_aviso,
+                                       [lugar, medico.donde_esta(cerebro, others[0]), "no-existe.md:3"], "varios")
+            finally:
+                medico.revisar = saved_review
+            probar("--descartar-aviso acepta varios RUTA:LÍNEA y revisa una sola vez (antes, unos 80 s por cada uno); uno "
+                   "que no existe se dice y no frena a los demás",
+                   codigo == 2 and len(runs) == 1 and len(medico.cargar_descartados()) >= 2 and "no-existe.md" in dicho,
+                   (codigo, runs, dicho))
+            medico.guardar_descartados(guardado)
+        else:
+            saltear("descartar varios: el mundo de prueba tiene un solo «para revisar»")
         codigo, dicho = correr(medico.main_descartados)
         probar("--descartados lo lista con su motivo y dice que sigue callado",
                codigo == 0 and "callado" in dicho and "ya lo revisé" in dicho, dicho)
@@ -195,10 +214,169 @@ def revisar_tope_indice(t):
            and "ya va en 3 partes (60,0 KB" in texto and "visor-parte-3.md" in texto, (partes, texto))
 
 
+def check_relative_path_elsewhere(t):
+    world = t / "relative-elsewhere"
+    own, other = world / "own", world / "other"
+    (own / "memory").mkdir(parents=True)
+    (other / "docs").mkdir(parents=True)
+    (other / "docs" / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    note = own / "memory" / "note.md"
+    body = "El plan está en docs\\plan.md y nada más.\n\nLo de Beta: docs\\plan.md sigue ahí.\n"
+    node = {"id": "n", "ruta": str(note), "_cuerpo": body, "_desfase": 0, "tipo": "project", "grupo": "memoria",
+            "titulo": "Nota"}
+    fake = types.SimpleNamespace(nodos=[node], por_id={"n": node}, por_ruta={},
+                                 proyecto_de={"n": nucleo.normalizar(str(own))})
+    saved = medico.nucleo.RAICES_PROYECTO
+    medico.nucleo.RAICES_PROYECTO = [(str(own), re.compile("Alfa")), (str(other), re.compile("Beta"))]
+    try:
+        found = medico.regla_rutas(fake, medico.Rutas(fake))
+    finally:
+        medico.nucleo.RAICES_PROYECTO = saved
+    probar("una ruta relativa que solo existe en la raíz de otro proyecto se avisa (antes se daba por buena), y no si el "
+           "renglón nombra ese proyecto",
+           [(h["linea"], h["tono"]) for h in found] == [(1, "revisar")] and str(other) in found[0]["texto"], found)
+
+
+def check_discard_keys(t):
+    note = t / "discard-keys" / "note.md"
+    note.parent.mkdir(exist_ok=True)
+    note.write_text("---\nname: note\n---\n\nCuerpo.\n", encoding="utf-8")
+    fake = types.SimpleNamespace(por_id={"a": {"ruta": str(note)}, "b": {"ruta": str(note.with_name("other.md"))}})
+
+    def key(found):
+        return medico.clave_descarte(fake, found, {})
+
+    def parts(count):
+        return medico.hallazgo("notaEnPartes", "a", 1, "revisar", "x", "y", f"notaEnPartes:{count}")
+
+    def similar(score, other):
+        fake.memorias_parecidas = [{"a": "a", "b": "b", "puntaje": score, "comparten": [other]}]
+        return medico.regla_memorias_parecidas(fake)[0]
+
+    probar("un descarte de la línea 1 vuelve cuando cambia el dato de la regla (otra parte más), no cuando no",
+           key(parts(3)) == key(parts(3)) and key(parts(3)) != key(parts(4)), (key(parts(3)), key(parts(4))))
+    probar("un «se parece a…» descartado sigue callado aunque cambien el puntaje o las palabras en común",
+           key(similar(0.71, "riego")) == key(similar(0.83, "poda")), (similar(0.71, "riego"), similar(0.83, "poda")))
+
+
+def check_similar_notes_discard(t):
+    built = []
+    original_load, original_review = medico.nucleo.desde_disco, medico.revisar
+    original_file = medico.DESCARTADOS
+    medico.DESCARTADOS = t / "descartados-similares.json"
+    medico.DESCARTADOS.write_text(json.dumps({"descartados": [
+        {"regla": "memoriasParecidas", "ruta": str(t / "a.md"), "huella": "0" * 16}]}), encoding="utf-8")
+
+    def loading(**options):
+        built.append(options)
+        return types.SimpleNamespace(por_id={})
+
+    medico.nucleo.desde_disco, medico.revisar = loading, lambda cerebro, **options: []
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            medico.main_descartar_aviso([str(t / "a.md")])
+            medico.main_descartar_aviso([str(t / "a.md") + ":3"])
+            medico.main_descartados()
+    finally:
+        medico.nucleo.desde_disco, medico.revisar, medico.DESCARTADOS = original_load, original_review, original_file
+    probar("descartar o listar un «se parece a…» busca las notas parecidas (antes decía que el médico no marcaba nada "
+           "ahí), y descartar un renglón no las busca",
+           [b.get("con_parecidas") for b in built] == [True, False, True], built)
+
+
+def check_fact_numbers(t):
+    read = [medico.numero_de(re.match(r"(.+)", text)) for text in ("15", "1.500", "12,000", "3 000", "1.5", "1,25")]
+    probar("un número decimal de una nota no se lee como otro entero («1.5» ya no es 15); los miles siguen valiendo",
+           read == [15, 1500, 12000, 3000, None, None], read)
+
+
+def check_note_through_link(t):
+    real = t / "enlazada-real"
+    real.mkdir()
+    (real / "leida.md").write_text("# Leída\n", encoding="utf-8")
+    link = t / "enlazada-por-enlace"
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(real), str(link))
+        else:
+            os.symlink(real, link, target_is_directory=True)
+    except OSError:
+        saltear("no pude crear un enlace a una carpeta, salteado")
+        return
+    note = {"id": "n", "ruta": str(t / "cita.md"), "grupo": "docs", "tipo": "doc", "_cuerpo": f"Ver {link / 'leida.md'}\n",
+            "_desfase": 0}
+    fake = types.SimpleNamespace(nodos=[note], por_id={"n": note}, proyecto_de={},
+                                 por_ruta={nucleo.normalizar(real / "leida.md"): "x"})
+    original = medico.carpeta_temporal
+    medico.carpeta_temporal = lambda *args: None
+    try:
+        found = medico.regla_rutas(fake, medico.Rutas(fake))
+    finally:
+        medico.carpeta_temporal = original
+    probar("una nota citada a través de un junction o enlace no sale como «el cerebro no la lee»", found == [], found)
+
+
+def check_index_links_with_spaces(t):
+    folder = t / "indice con espacios"
+    spaced = "[uno](<carpeta con espacios/uno.md>) y [dos](<./carpeta con espacios/dos.md>)"
+    line = f"- (archivo) Historias: {spaced} " + "x" * medico.LARGO_RENGLON_INDICE
+    found = [m.group(2) for m in medico.RE_ENLACE_A_NOTA.finditer(line + " [tres](tres.md) [cuatro](<cuatro.md#parte>)")]
+    index = {"id": "i", "tipo": "indice", "ruta": str(folder / "MEMORY.md"), "_cuerpo": line}
+    listed = medico.listadas_como_archivo(types.SimpleNamespace(nodos=[index], por_ruta={
+        nucleo.normalizar(folder / "carpeta con espacios" / name): name for name in ("uno.md", "dos.md")}))
+    probar("el médico reconoce los enlaces entre <> a carpetas con espacios: el renglón con dos no sale como gancho largo "
+           "y sus notas cuentan como listadas de archivo",
+           found == ["carpeta con espacios/uno.md", "carpeta con espacios/dos.md", "tres.md", "cuatro.md"]
+           and medico.renglones_largos(index) == [] and {"uno.md", "dos.md"} <= set(listed), (found, listed))
+
+
+def check_git_timeouts(cerebro):
+    real_run = medico.procesos.correr
+    sizes = []
+
+    def slow(order, **options):
+        if order[0] == "git" and "blame" in order:
+            sizes.append(order.count("-L"))
+        if order[0] == "git":
+            raise subprocess.TimeoutExpired(order, 1)
+        return real_run(order, **options)
+
+    real_rule = medico.regla_cifras
+    medico.procesos.correr = slow
+    medico.regla_cifras = lambda checked: medico.correr_git("lento", ["log"]) or []
+    try:
+        medico.culpa_de_lineas(str(nucleo.CARPETA), str(nucleo.CARPETA / "README.md"), range(1, 451))
+        found = medico.revisar(cerebro, filtrar=False)
+    finally:
+        medico.procesos.correr, medico.regla_cifras = real_run, real_rule
+    notices = [h["texto"] for h in found if "no contestó a tiempo" in h["texto"]]
+    probar("si git vence (blame o log), el médico lo dice en vez de callar la parte que quedó sin revisar, y el blame "
+           "va en tandas", sizes[:3] == [200, 200, 50] and len(notices) == 1, (sizes[:4], notices))
+
+
+def check_source_encoding(t):
+    folder = t / "source-encoding"
+    folder.mkdir(exist_ok=True)
+    utf, latin = folder / "utf.cs", folder / "latin.cs"
+    utf.write_bytes('// desde "Misión" y "Año" hasta aquí\n'.encode("utf-8"))
+    latin.write_bytes('"Misión"\n'.encode("latin-1"))
+    code = medico.Codigo()
+    count = medico.contar({"tipo": "cadenas_en_bloque", "archivo": str(utf), "desde": "desde", "hasta": "aquí"})
+    probar("el código en UTF-8 se lee como UTF-8 (antes, como Latin-1, y lo citado con tildes no aparecía) y el viejo en "
+           "Latin-1 se sigue leyendo",
+           "Misión" in code.archivo(str(utf))["texto"] and "Misión" in code.archivo(str(latin))["texto"] and count[0] == 2,
+           (code.archivo(str(utf))["texto"], count))
+
+
 def revisar_medico(cerebro, con_git):
     seccion("Médico (--salud)")
     revisar_descartes(nucleo.DATOS)
     revisar_tope_indice(nucleo.DATOS)
+    check_relative_path_elsewhere(nucleo.DATOS)
+    check_discard_keys(nucleo.DATOS)
+    check_git_timeouts(cerebro)
+    check_source_encoding(nucleo.DATOS)
     hallazgos = medico.revisar(cerebro)
     nombre = {n["id"]: Path(n["ruta"]).name for n in cerebro.nodos}
 
@@ -238,6 +416,11 @@ def revisar_medico(cerebro, con_git):
                                                         " (md5 `ab12cd34ef`) y el hash del commit `ab12cd3`.")]
     probar("una huella de archivo («md5 `…`», «huella `…`») no cuenta como commit; «commit» al lado, sí",
            citados == ["de4dbe7", "ab12cd3"], citados)
+    cited = [v for v, _, _ in medico.extraer_commits(
+        "El otro chat commiteó `f2ffa8c0`. (chat c4c1a103): commit `130f63eb`. La sesión `9a1b2c3d` se cortó y el "
+        "chat `7e6f5a4b` también.")]
+    probar("un commit citado junto a «chat» o «sesión» se verifica si el renglón dice commit, merge o rama, y un id de "
+           "sesión o de chat no", cited == ["f2ffa8c0", "130f63eb"], cited)
     del_paquete = [v for v, _, _ in medico.extraer_commits("Da `len=52`, el token `0a0027000013` y el sello TQClient al "
                                                            "final del paquete. Arreglado en el commit `de4dbe7`.")]
     probar("un valor que la nota llama «token» no se toma por commit (antes avisaba de un commit que no existía)",
@@ -251,6 +434,77 @@ def revisar_medico(cerebro, con_git):
            and medico.huellas_de("md5 `ab12cd34ef`. Arreglado en `de4dbe7`") == {"ab12cd34ef"}
            and medico.huellas_de("md5 `ab12cd34ef`, commit `de4dbe7`") == {"ab12cd34ef"}
            and medico.huellas_de("md5 `ab12cd34ef` (`sha.txt`), y `de4dbe7`") == {"ab12cd34ef"}, en_lista)
+    known = {"vivero", "trailbot", "cerebro"}
+
+    def other_repo(texto):
+        return medico.cites_other_repo(texto, texto.index("`", texto.index("`") + 1) + 1, known)
+
+    probar("un commit que la nota dice que es de otro repo («del repo de Strix», «del repo `D:\\X\\arreglos`», «of the "
+           "BLA repo») no se marca como inexistente; si dice «del repo del vivero» u otro proyecto conocido, sí se revisa",
+           other_repo("commit `8215c77` del repo de Strix, no del vivero") and other_repo("`71ad573` del repo `D:\\X\\arreglos`;")
+           and other_repo("commit `de18e36` del repo de GitHub") and other_repo("commit `5653acc` of the BLA repo")
+           and not other_repo("commit `de4dbe7` del repo del vivero") and not other_repo("commit `de4dbe7` del repo trailbot")
+           and not other_repo("commit `de4dbe7` en master") and not other_repo("commit `de4dbe7`\ndel repo de Strix"),
+           "cites_other_repo")
+    probar("un nombre de algoritmo como `ed25519` o `x25519` nunca se toma por commit",
+           [v for v, _, _ in medico.extraer_commits("Firma `ed25519` y clave `x25519`, commit `de4dbe7`.")] == ["de4dbe7"],
+           medico.extraer_commits("Firma `ed25519` y clave `x25519`, commit `de4dbe7`."))
+    login_note = next(n for n in cerebro.nodos if nombre.get(n["id"]) == "arreglo-login.md")
+    deleted_config = [{"raiz": "C:\\viejo\\huerta", "alias": "HUERTA", "borrado": "2026-12-14"}]
+    config_before = nucleo.CONFIG.get("proyectos_borrados")
+    nucleo.CONFIG["proyectos_borrados"] = deleted_config
+    try:
+        paths_text = ("Ver `C:\\viejo\\huerta\\plan.md` y `c:\\VIEJO\\huerta\\notas\\riego.md`; también "
+                      "`C:\\viejo\\huertax\\otra.md`.")
+        paths_note = dict(login_note, _cuerpo=paths_text)
+        paths_world = types.SimpleNamespace(nodos=[paths_note], por_id={paths_note["id"]: paths_note},
+                                            por_ruta={}, proyecto_de={})
+        found = medico.regla_rutas(paths_world, medico.Rutas(paths_world))
+        deleted_found = [h for h in found if h["regla"] == "rutaDeProyectoBorrado"]
+        old_found = [h for h in found if h["regla"] == "rutaVieja"]
+        probar("las rutas que no existen dentro de un proyecto borrado a propósito («proyectos_borrados») no dan «rutaVieja»: "
+               "sale un solo dato (info) por nota con cuántas son y cuándo se borró; C:\\viejo\\huertax no cuenta como "
+               "parte de C:\\viejo\\huerta",
+               len(deleted_found) == 1 and deleted_found[0]["tono"] == "info"
+               and "Nombra 2 rutas de C:\\viejo\\huerta, que se borró a propósito (2026-12-14)." in deleted_found[0]["texto"]
+               and "No hace falta tocar nada" in deleted_found[0]["arreglo"]
+               and len(old_found) == 1 and "huertax" in old_found[0]["texto"], found)
+        nucleo.CONFIG["proyectos_borrados"] = []
+        sin_config = [h["regla"] for h in medico.regla_rutas(paths_world, medico.Rutas(paths_world))]
+        probar("sin «proyectos_borrados» las tres rutas siguen dando «rutaVieja» como siempre",
+               sin_config == ["rutaVieja"] * 3, sin_config)
+        nucleo.CONFIG["proyectos_borrados"] = deleted_config
+        mention = medico.deleted_project_mention
+        probar("la mención de un proyecto borrado se reconoce por su raíz o por su alias en mayúsculas, no por prefijos "
+               "(C:\\viejo\\huerta-nueva), ni por el alias en minúsculas",
+               mention(deleted_config[0], "del repo de C:\\viejo\\huerta, commit") and mention(deleted_config[0], "la HUERTA vieja")
+               and mention(deleted_config[0], "c:/viejo/huerta/x")
+               and not mention(deleted_config[0], "en C:\\viejo\\huerta-nueva y la huerta del vivero")
+               and not mention(deleted_config[0], "la HUERTA-NUEVA"), "deleted_project_mention")
+        if con_git:
+            commit_text = "El arreglo `5d4c3b2a` salió en C:\\viejo\\huerta."
+            plain_text = "El arreglo `5d4c3b2a` salió en master."
+            alias_text = "En la HUERTA se hizo `5d4c3b2a`."
+            similar_text = "El arreglo `5d4c3b2a` está en C:\\viejo\\huerta-nueva."
+
+            def commit_rules(cuerpo):
+                world = types.SimpleNamespace(nodos=[dict(login_note, _cuerpo=cuerpo)])
+                return [(h["regla"], h["tono"], h["texto"]) for h in medico.regla_commits(world)]
+
+            by_root, by_alias, plain, similar = (commit_rules(x) for x in (commit_text, alias_text, plain_text, similar_text))
+            probar("un commit que no está en ningún repo, en una nota que nombra un proyecto borrado (por su raíz o su alias "
+                   "en mayúsculas), sale como dato (info) «commitDeProyectoBorrado» y no como «commitInexistente»; sin "
+                   "esa mención, o con una raíz que solo se parece, sigue siendo aviso",
+                   [x[:2] for x in by_root] == [("commitDeProyectoBorrado", "info")]
+                   and "puede ser del repo de C:\\viejo\\huerta, que se borró (2026-12-14)" in by_root[0][2]
+                   and [x[:2] for x in by_alias] == [("commitDeProyectoBorrado", "info")]
+                   and [x[:2] for x in plain] == [("commitInexistente", "aviso")]
+                   and [x[:2] for x in similar] == [("commitInexistente", "aviso")], (by_root, by_alias, plain, similar))
+    finally:
+        if config_before is None:
+            nucleo.CONFIG.pop("proyectos_borrados", None)
+        else:
+            nucleo.CONFIG["proyectos_borrados"] = config_before
     exe = "- **Exe:** `C:/x/app.exe`, SHA-256\n  `2CCD4440FD5F…` (`sha256.txt` al lado). El de antes `938a4c6f` sigue ahí."
     con_commit = "El md5 cambió; el commit del arreglo es `de4dbe7`"
     otro_item = "- huella `ab12cd34ef` del exe\n- arreglo `de4dbe7`"
@@ -381,10 +635,16 @@ def revisar_medico(cerebro, con_git):
            any(x.startswith("… y 2 más: 1 anclaCorrida, 1 rutaVieja.") for x in cortado), cortado)
     con_ambiguas = types.SimpleNamespace(
         ambiguos=[{"de": "a", "mencion": "progreso.md", "candidatos": ["p1", "p2"]},
-                  {"de": "a", "mencion": "FICHA.md", "candidatos": ["f1"]}],
-        por_id={"a": {"id": "a", "ruta": "/notas/a.md", "_cuerpo": "# A\n\nAnotá en progreso.md.\nY la FICHA.md.\n"},
+                  {"de": "a", "mencion": "FICHA.md", "candidatos": ["f1"]},
+                  {"de": "h", "mencion": "progreso.md", "candidatos": ["p1", "p2"]}],
+        por_id={"a": {"id": "a", "ruta": "/notas/a.md", "grupo": "g",
+                      "_cuerpo": "# A\n\nAnotá en progreso.md.\nY la FICHA.md.\n"},
+                "h": {"id": "h", "ruta": "/notas/changelog-viejo.md", "grupo": "g", "_cuerpo": "# H\n\nEn progreso.md.\n"},
                 "p1": {"ruta": "/uno/progreso.md"}, "p2": {"ruta": "/dos/progreso.md"}, "f1": {"ruta": "/tres/FICHA.md"}})
     ambiguas = medico.regla_ambiguas(con_ambiguas)
+    probar("una nota histórica (un registro, un pedido ya entregado) no da aviso de mención ambigua, igual que no da "
+           "rutas viejas: es un registro que no se reescribe",
+           all(h["nota"] != "h" for h in ambiguas) and len(ambiguas) == 2, ambiguas)
     con_ambigua_del_medico = {"nodos": [{"id": "a", "ruta": "/notas/a.md", "grupo": "g"}], "salud": {
         "ambiguos": [{"de": "a", "mencion": "progreso.md", "candidatos": ["p1", "p2"]}],
         "medico": [dict(ambiguas[0], nota="a")]}}
@@ -437,6 +697,11 @@ def revisar_resuelto(t):
     commit("Brujula: vuelve a aparecer en el mapa del parque", 1, "brujula.py", "x = 3\n")
     nodo = {"id": "n1", "ruta": str(repo / "NOTAS.md"), "grupo": "docs", "tipo": "documento", "_cuerpo": notas,
             "_desfase": 0}
+    recent = medico.commits_recientes([str(repo)])
+    probar("cada commit trae los nombres de sus archivos calculados una sola vez (antes «ya resuelto» los recalculaba "
+           "millones de veces, una por cada problema y commit)",
+           recent and all(c.get("nombres") == {os.path.basename(x).lower() for x in c["tocados"]} for c in recent),
+           recent[:1])
     puntaje = medico.PUNTAJE_RESUELTO
     medico.PUNTAJE_RESUELTO = 3.0
     try:
@@ -524,6 +789,33 @@ def revisar_resuelto(t):
            [p["linea"] for p in describen] == [15, 17, 19, 21], [(p["linea"], p["renglon"]) for p in describen])
 
 
+def check_shifted_anchor_guesses(t):
+    seccion("Anclas corridas: solo se propone un número cuando el lugar nuevo es claro")
+    lines = ["x = 0"] * 300
+    lines[9] = "def target():"
+    lines[149] = "    first = cola & MASK"
+    lines[199] = "    p.Action = None"
+    lines[249] = "    target()"
+    lines[279] = "    second = cola & MASK"
+    path = t / "anchor_guesses.py"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    code = medico.Codigo()
+    data = code.archivo(str(path))
+
+    def guess(crude, line):
+        anchor = {"desde": line, "hasta": line, "extras": []}
+        state, proposal, _, competitors = medico.estado_del_ancla(code, data, anchor, [(crude, medico.que_buscar(crude))],
+                                                                  False)
+        return state, proposal, len(competitors)
+
+    probar("un nombre con calificador (Paquete.Action) no se propone en una línea que solo dice «Action»: queda para mirar",
+           guess("Paquete.Action", 100) == ("corrida", None, 1), guess("Paquete.Action", 100))
+    probar("un nombre que está en su declaración y en un uso se propone en la declaración, aunque el uso quede más cerca",
+           guess("target", 140) == ("corrida", 10, 0), guess("target", 140))
+    probar("un trozo de código que aparece en dos lugares lejos entre sí no se propone: queda para mirar con los dos",
+           guess("cola & MASK", 20) == ("corrida", None, 2), guess("cola & MASK", 20))
+
+
 def revisar_anclas_movidas(t):
     seccion("Anclas sin nombre que el código movió (git diff desde la fecha del renglón)")
     probar("el mapeo de líneas sigue inserciones, borrados y cambios; un renglón editado en el lugar (el mismo número de "
@@ -590,6 +882,69 @@ def revisar_anclas_movidas(t):
            "comandos de Windows y no traía ninguno) y encuentra los que tienen tildes o eñes en el nombre",
            len(por_archivo) == 600 and len(historia[0].get("cambiosDespues", [])) == 1,
            (len(por_archivo), historia[0].get("cambiosDespues")))
+    check_hunks_survive_unrelated_commits(t, repo, base, commit, candidatas[:1])
+    check_git_history_cache(t, repo, base, commit)
+
+
+def check_hunks_survive_unrelated_commits(t, repo, base, commit, candidates):
+    cache = t / "anclas-git-kept.json"
+
+    def run():
+        diffs = []
+        original = medico.correr_git
+
+        def counting(path, arguments, *extra, **options):
+            if "-U0" in arguments:
+                diffs.append(arguments)
+            return original(path, arguments, *extra, **options)
+
+        medico.correr_git = counting
+        try:
+            moved = medico.anclas_movidas(candidates, [str(repo)], cache)
+        finally:
+            medico.correr_git = original
+        return [(line, detail["corrimiento"]) for _, line, detail in moved], len(diffs)
+
+    first, first_diffs = run()
+    commit(base + 14 * 86400, "otra cosa", **{"ajeno.txt": "x\n"})
+    same, same_diffs = run()
+    commit(base + 15 * 86400, "mueve otra vez", **{"Mov.cs": "extra\n" + (repo / "Mov.cs").read_text(encoding="utf-8")})
+    after, after_diffs = run()
+    probar("un commit que no toca los archivos citados no obliga a repetir sus diffs; uno que los toca, sí (antes "
+           "cualquier commit en cualquier repo los tiraba todos)",
+           first_diffs > 0 and same_diffs == 0 and same == first and after_diffs > 0 and after != first,
+           (first, first_diffs, same, same_diffs, after, after_diffs))
+
+
+def check_git_history_cache(t, repo, base, commit):
+    note = repo / "vieja.md"
+    original_cache, original_git = medico.CACHE_HISTORY, medico.correr_git
+    medico.CACHE_HISTORY = t / "git-historia-prueba.json"
+    asked = []
+
+    def counting(path, arguments, *extra, **options):
+        asked.extend(a for a in arguments if a in ("blame", "log"))
+        return original_git(path, arguments, *extra, **options)
+
+    def run():
+        asked.clear()
+        dates = medico.culpas_de_renglones({str(note): [1]}, [str(repo)])
+        history = medico.cached_commits_by_file(str(repo), ["Mov.cs"], medico.repo_head(str(repo)))
+        return dates, history, sorted(asked)
+
+    medico.correr_git = counting
+    try:
+        first = run()
+        second = run()
+        commit(base + 16 * 86400, "toca la nota", **{"vieja.md": "Ver `Mov.cs:11`.\n"})
+        third = run()
+    finally:
+        medico.CACHE_HISTORY, medico.correr_git = original_cache, original_git
+    probar("el blame de las notas y la historia de los archivos no se vuelven a pedir a git mientras el HEAD y la nota "
+           "no cambian, y sí cuando cambian",
+           first[2] == ["blame", "log"] and second[2] == [] and second[:2] == first[:2] and first[0] and first[1]
+           and third[2] == ["blame", "log"] and third[0] != first[0],
+           (first, second, third))
 
 
 def revisar_datos_rotos(cerebro, t):

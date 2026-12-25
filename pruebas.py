@@ -6,6 +6,7 @@ from pathlib import Path
 import cerebro as nucleo
 import configuracion
 import medico
+import archivos
 from archivos import escribir_atomico
 
 PROPUESTAS = nucleo.DATOS / "hechos-propuestos.json"
@@ -199,6 +200,16 @@ def renglones_hecho(propuesta, base):
     return f"    {{\n{cuerpo},\n      \"como_contar\": {json.dumps(como, ensure_ascii=False)}\n    }}"
 
 
+def end_of_list(text, key):
+    opening = re.search(rf'"{re.escape(key)}"\s*:\s*(?=\[)', text)
+    if not opening:
+        return -1
+    try:
+        return json.JSONDecoder().raw_decode(text, opening.end())[1] - 1
+    except ValueError:
+        return -1
+
+
 def main_aprobar(numeros):
     try:
         elegidos = sorted({int(x) for x in str(numeros).replace(" ", "").split(",") if x})
@@ -217,7 +228,7 @@ def main_aprobar(numeros):
         return 2
     ruta = Path(medico.HECHOS)
     texto = ruta.read_text(encoding="utf-8-sig") if ruta.exists() else '{\n  "hechos": [\n  ]\n}\n'
-    cierre = texto.rfind("]")
+    cierre = end_of_list(texto, "hechos")
     if cierre < 0:
         print(f"Error: {ruta} no tiene la lista «hechos».")
         return 2
@@ -230,6 +241,7 @@ def main_aprobar(numeros):
     except ValueError as error:
         print(f"Error: el hechos.json resultante no sería JSON válido ({error}); no toqué nada.")
         return 2
+    archivos.backup_state_file(ruta, force=True)
     escribir_atomico(ruta, nuevo)
     restantes = [p for p in propuestas if p.get("numero") not in elegidos]
     escribir_atomico(PROPUESTAS, json.dumps({"propuestas": restantes}, ensure_ascii=False, indent=1))

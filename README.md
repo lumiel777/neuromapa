@@ -1,241 +1,262 @@
+**English** | [Español](README.es.md)
+
 # Neuromapa
 
-[![Pruebas](https://github.com/lumiel777/neuromapa/actions/workflows/pruebas.yml/badge.svg)](https://github.com/lumiel777/neuromapa/actions/workflows/pruebas.yml)
+[![Tests](https://github.com/lumiel777/neuromapa/actions/workflows/pruebas.yml/badge.svg)](https://github.com/lumiel777/neuromapa/actions/workflows/pruebas.yml)
 
-**La memoria de Claude Code como un cerebro 3D en vivo.** Un médico que avisa cuando tus notas quedaron viejas y un
-buscador que le da a Claude lo que ya sabe, antes de que lo vuelva a averiguar.
+**Claude Code's memory as a live 3D brain.** A doctor that warns you when your notes go stale, and a search that
+hands Claude what it already knows before it goes looking again.
 
-*[English version](README.en.md)* · **[Wiki: la guía paso a paso](https://github.com/lumiel777/neuromapa/wiki)**
+The interface and messages are in Spanish for now. **[Wiki](https://github.com/lumiel777/neuromapa/wiki/English)** (the
+step-by-step guide is in Spanish, with an English summary).
 
-![Neuromapa con las notas de ejemplo de la demo](docs/neuromapa.gif)
+![Neuromapa with the demo's sample notes](docs/neuromapa.gif)
 
-## Empezar en un minuto
+## Get started in a minute
 
-Hace falta [Python](https://www.python.org/downloads/) 3.10 o más nuevo y [git](https://git-scm.com/downloads).
+You need [Python](https://www.python.org/downloads/) 3.10 or newer and [git](https://git-scm.com/downloads).
 
-1. Instalalo:
+1. Install it:
 
    ```
    claude plugin marketplace add lumiel777/neuromapa
    claude plugin install neuromapa@neuromapa
    ```
 
-2. Cerrá y volvé a abrir Claude Code: el plugin entra recién ahí.
-3. En una sesión de Claude Code, escribí `/neuromapa:abrir`. Se abre el mapa de tus notas. Si todavía no tenés
-   notas, `/neuromapa:abrir --demo` muestra uno con notas de ejemplo.
+2. Close Claude Code and open it again: the plugin only loads then.
+3. In a Claude Code session, type `/neuromapa:abrir`. The map of your notes opens. If you don't have notes yet,
+   `/neuromapa:abrir --demo` shows one with sample notes.
 
-En el mapa, `?` explica qué es cada cosa. Más detalle en [Instalar](#instalar) y en la
-[wiki](https://github.com/lumiel777/neuromapa/wiki).
+On the map, `?` explains what everything is. More in [Install](#install) and in the
+[wiki](https://github.com/lumiel777/neuromapa/wiki/English).
 
-## Qué hace
+## What it does
 
-- **Un mapa de tus notas.** Junta la memoria de Claude Code (`~/.claude/projects/*/memory/`), tus `CLAUDE.md` y los
-  documentos que elijas, y los dibuja como un cerebro: cada nota es una figura y cada vez que una nota nombra a otra,
-  una conexión.
-- **En vivo.** Mientras Claude trabaja, se ve qué nota lee, qué archivo edita, qué agente lanzó y en qué chat. Abajo,
-  el río del tiempo muestra los últimos 10 minutos con una línea por chat: cada cosa que hizo, cuándo le escribiste,
-  los agentes que lanzó y si está esperando tu OK.
-- **Un médico.** `/neuromapa:salud` revisa la memoria: enlaces a notas que ya no existen, notas que nadie nombra,
-  memorias repetidas o que el índice no lista, y encabezados incompletos. Si sumás tus proyectos al `config.json`, también
-  `archivo:línea` que se corrieron, commits que no existen y notas que dicen que algo no anda cuando un commit posterior
-  parece haberlo arreglado; y las cifras que cargues en `hechos.json`, el día que dejen de ser ciertas.
-- **Un buscador.** `/neuromapa:sobre tema` dice qué notas leer primero, avisa los datos viejos, junta las decisiones
-  anotadas que tocan el tema y nombra el código que esas notas citan, para comprobarlo antes de responder. Claude lo
-  puede usar cuando quiera; con el contexto automático, le llega solo en cada pedido. En el mapa se ve por qué eligió
-  cada nota: el rayo sale de un color según el motivo (tus palabras, un índice que la nombra o lo aprendido) y la nota
-  lo dice, con el tramo.
-- **Aprende de tu uso.** Como un cerebro: lo que se usa junto se conecta y lo que no se repite se olvida (a la mitad
-  cada 14 días). Se fija qué archivos se abren juntos y si las notas que recomendó se leyeron, y con eso suma a la
-  pista el código que se suele abrir con esas notas, la nota que se suele leer junto y lo que se leyó en las últimas
-  horas. En el mapa, las conexiones que más se usan se engrosan, con cuentitas de luz, y los pulsos corren más rápido
-  por ellas (como la mielina); lo que se usa junto sin estar enlazado aparece como conexión «Aprendida». Todo cambia
-  en vivo: el camino que un chat recorre se ilumina, los nuevos nacen y los olvidados se apagan, y el bloque «Lo que
-  aprendió» muestra qué está uniendo mientras Claude trabaja; `neuromapa --aprendido` lo cuenta,
-  `neuromapa --aprendido archivo` dice con qué se usa ese archivo y `neuromapa --olvidar` borra una unión que no
-  querés (o todo lo de un archivo). Cada uno aprende en
-  su computadora, de su propio uso, y arranca sabiendo algo gracias a las charlas que Claude Code ya tenía guardadas.
-- **Avisos automáticos.** Cuando Claude crea una memoria parecida a otra, cuando dos chats editan el mismo archivo,
-  cuando escribe en una nota un enlace a otra nota que no existe, cuando deja en el índice (`MEMORY.md`) un renglón
-  demasiado largo y cuando aparece un problema nuevo en tus notas.
-- **Lo que hizo por vos.** Arriba a la izquierda del mapa: en los últimos 7 días, cuántas pistas le pasó a Claude,
-  cuántas sirvieron, cuántas notas recomendadas leyó y qué problemas del médico se arreglaron.
-- **Opcional:** el contexto automático, que en cada pedido le pasa a Claude lo más útil de tus notas y, al editar un
-  archivo de código, le dice cuál es la nota que se suele leer con él si todavía no la leyó (se prende en las
-  [opciones](#opciones) del plugin); un freno que pregunta antes de lanzar agentes cuando los de un chat ya gastaron
-  muchos tokens en la última hora (se prende en el `config.json`); y un conector para el modo Chat de la app de
-  escritorio de Claude, donde los hooks no corren: le da tus notas en solo lectura y esas charlas se ven en el mapa
-  (ver [cómo funciona](docs/como-funciona.md#conector-para-la-app-de-escritorio-de-claude-opcional)). El mismo
-  conector sirve para Codex, que con un hook recibe además la pista en cada pedido (ver
-  [Codex](docs/como-funciona.md#codex-opcional)).
+- **A map of your notes.** It gathers Claude Code's memory (`~/.claude/projects/*/memory/`), your `CLAUDE.md` files and
+  any documents you choose, and draws them as a brain: every note is a shape, and every time a note names another,
+  a connection.
+- **Live.** While Claude works you see which note it reads, which file it edits, which agent it launched, and in which chat.
+  At the bottom, the timeline shows the last 10 minutes with one line per chat: everything it did, when you wrote to
+  it, the agents it launched, and whether it is waiting for your OK.
+- **A doctor.** `/neuromapa:salud` checks the memory: links to notes that no longer exist, notes nobody links to,
+  duplicated memories or ones the index doesn't list, incomplete headers, and notes whose `vencimiento:` or `expires:`
+  (a YYYY-MM-DD date in the header) has passed or isn't a valid date. If you add your projects to `config.json`,
+  also `file:line` anchors that drifted, commits that don't exist and notes that say something is broken when a later
+  commit seems to have fixed it; and the numbers you record in `hechos.json`, the day they stop being true.
+- **A search.** `/neuromapa:sobre topic` says which notes to read first, flags stale facts, gathers the recorded
+  decisions on that topic and names the code those notes cite, so Claude checks it before answering. Claude can call
+  it whenever it wants; with the automatic context on, it gets it on every request. The map shows why it picked each
+  note: the ray takes a color by reason (your words, an index that names it, or what it learned) and the note says it,
+  with the lines.
+- **Getting to what needs fixing.** In the map's Health block, the **Only problems** switch (**Solo problemas** in the
+  interface; it only appears when there are warnings) keeps only the notes with doctor warnings and their direct neighbors; it combines with the other filters
+  and turns itself off when you enter anonymous mode. Each note's panel has a **Copiar para Claude** button ("Copy for
+  Claude"), which copies as Markdown the note's title, path, up to 15 connections (strongest first), the code files it
+  cites and the doctor's warnings, ready to paste to Claude (it copies nothing in anonymous mode), and a **Historial**
+  ("History") section with the note's earlier versions, read-only (up to 30; it needs git and the map's server, and it
+  doesn't show in anonymous mode or in the no-notes copy).
+- **It learns from your use.** Like a brain: what is used together gets connected, and what isn't repeated fades (by
+  half every 14 days). It notices which files are opened together and whether the notes it recommended were read, and
+  uses that to add to the hint the code usually opened with those notes, the note usually read alongside, and what was
+  read in the last few hours. On the map, the most used connections grow thicker, with beads of light, and pulses
+  travel faster along them (like myelin); what is used together without being linked shows up as an «Aprendida»
+  ("Learned") connection. It all changes live: the path a chat walks lights up, new paths grow and forgotten ones fade, and the
+  «Lo que aprendió» ("What it learned") panel shows what it is linking while Claude works; `neuromapa --aprendido` tells you what it
+  learned, `neuromapa --aprendido file` shows what that file is used with, and `neuromapa --olvidar` erases a link
+  you don't want (or everything about a file). Each install learns on its own computer, from its own use, and starts out knowing
+  something from the chats Claude Code had already saved.
+- **Automatic warnings.** When Claude creates a memory similar to an existing one, when two chats edit the same file,
+  when it writes a link in a note to a note that doesn't exist, when it leaves an overly long line in the index
+  (`MEMORY.md`), and when a new problem shows up in your notes.
+- **What it did for you.** The «Lo que hizo por vos» ("What it did for you") block, top left of the map: over the last 7 days, how many hints
+  it gave Claude, how many helped, how many recommended notes Claude read and which problems found by the doctor got
+  fixed.
+- **Optional:** automatic context, which hands Claude the most useful bits of your notes on every request and, when it
+  edits a code file, tells it which note is usually read with it if it hasn't read it yet (turned on in the plugin's
+  [options](#options)); a brake that asks before launching agents once a chat's agents have used many tokens in the
+  last hour (turned on in `config.json`); and a connector for the Chat mode of the Claude desktop app, where hooks
+  don't run: it gives those chats read-only access to your notes and shows them on the map (see
+  [how it works](docs/how-it-works.md#connector-for-the-claude-desktop-app-optional)). The same
+  connector works for Codex, which with a hook also gets the hint on every request (see
+  [Codex](docs/how-it-works.md#codex-optional)).
 
-## Lo que se midió
+## What was measured
 
-**Primera medición:** 450 corridas reales de Claude Code (Opus y Sonnet) sobre 50 preguntas de un proyecto grande, y
-30 jueces ciegos.
+Both measurements were run by Claude agents: the runs, and the judges that scored the answers, were Claude agents,
+not people.
 
-- Claude gastó **entre un 14 y un 18 % menos** por pregunta (con Opus, más barato en 40 de las 50).
-- Menos errores graves (Opus 19 → 16, Sonnet 20 → 13) y menos datos viejos dichos como actuales (Opus 7 → 3).
-- Acertó igual o algo más (Opus 82 → 86 %, Sonnet 58 → 72 %), pero esa diferencia todavía no es estadísticamente
-  segura.
+**First measurement:** 450 real Claude Code runs (Opus and Sonnet) on 50 questions about a large project, and 30
+blind judges.
 
-**Segunda medición, con esta versión:** 100 corridas de Sonnet sobre las mismas 50 preguntas, con y sin Neuromapa la
-misma noche, y otros 30 jueces ciegos.
+- Claude spent **14 to 18 % less** per question (with Opus, cheaper on 40 of the 50).
+- Fewer serious mistakes (Opus 19 → 16, Sonnet 20 → 13) and fewer outdated facts stated as current (Opus 7 → 3).
+- It got as many right or a few more (Opus 82 → 86 %, Sonnet 58 → 72 %), but that difference is not statistically
+  solid yet.
 
-- La nota de las respuestas subió **de 6,4 a 7,0** sobre 10 (mejor en 29 preguntas, peor en 11). Esta vez la
-  diferencia es estadísticamente segura (p = 0,006). Sin las 17 preguntas cuyo dato cambió desde que se escribieron
-  las respuestas de referencia, sube 0,45 y ya no es segura.
-- Correctas: 72 → 80 %. Esto solo todavía no es seguro.
-- Errores graves: 13 → 10. Costo: un 8 % menos.
+**Second measurement, with this version:** 100 Sonnet runs on the same 50 questions, with and without Neuromapa on
+the same night, and another 30 blind judges.
 
-No se midieron charlas largas.
+- The answers' score went up **from 6.4 to 7.0** out of 10 (better on 29 questions, worse on 11). This time the
+  difference is statistically solid (p = 0.006). Leaving out the 17 questions whose facts changed after the reference
+  answers were written, it goes up 0.45 and is no longer solid.
+- Correct answers: 72 → 80 %. That alone is not solid yet.
+- Serious mistakes: 13 → 10. Cost: 8 % less.
 
-## Requisitos
+Long conversations were not measured.
+
+## Requirements
 
 - [Claude Code](https://code.claude.com).
-- [Python](https://www.python.org/downloads/) 3.10 o más nuevo. No hace falta instalar nada más: usa solo lo que trae Python.
-- [git](https://git-scm.com/downloads), porque Claude Code baja el plugin con git. En Windows viene con Git for
-  Windows, que además hace más rápidos los hooks (sin Git Bash andan igual, con PowerShell).
-- Para el mapa, un navegador con WebGL (cualquiera moderno).
+- [Python](https://www.python.org/downloads/) 3.10 or newer. Nothing else to install: it only uses Python's standard library.
+- [git](https://git-scm.com/downloads), because Claude Code downloads the plugin with git. On Windows it comes with Git
+  for Windows, which also makes the hooks faster (without Git Bash they still work, with PowerShell).
+- For the map, a browser with WebGL (any modern one).
 
-## Instalar
+## Install
 
 ```
 claude plugin marketplace add lumiel777/neuromapa
 claude plugin install neuromapa@neuromapa
 ```
 
-O, adentro de una sesión de Claude Code: `/plugin marketplace add lumiel777/neuromapa` y después `/plugin install neuromapa@neuromapa`.
+Or, inside a Claude Code session: `/plugin marketplace add lumiel777/neuromapa`, then `/plugin install neuromapa@neuromapa`.
 
-Después cerrá y volvé a abrir Claude Code: los hooks y los comandos `/neuromapa:…` se cargan recién ahí. La primera vez que abras Claude Code después de instalarlo, Neuromapa avisa que quedó instalado y cómo abrir el mapa.
-Si falta Python, lo avisa al abrir Claude Code y no hace nada hasta que lo instales. Si al instalar Claude Code
-dice que hay 2 opciones sin configurar («userConfig options not yet set»), es normal: las dos tienen su valor de
-fábrica y se cambian cuando quieras (ver [Opciones](#opciones)).
+Then close Claude Code and open it again: the hooks and the `/neuromapa:…` commands only load then. The first time you open Claude Code after installing it, Neuromapa says it is installed and how to open the map.
+If Python is missing, it says so when Claude Code starts and does nothing until you install it. If Claude Code
+says on install that 2 options are not set («userConfig options not yet set»), that is expected: both have defaults
+and you can change them any time (see [Options](#options)).
 
-## Actualizar
+## Update
 
 ```
 claude plugin marketplace update neuromapa
 claude plugin update neuromapa@neuromapa
 ```
 
-Después cerrá y volvé a abrir Claude Code: la versión nueva entra recién ahí. Si el mapa estaba prendido, abrilo con
-`/neuromapa:abrir --reiniciar`, porque el que sigue prendido tiene la versión de antes. Tu configuración y lo aprendido
-quedan como estaban. Para confirmar qué versión quedó, `claude plugin list` la muestra al lado de neuromapa; las
-novedades de cada versión están en el [CHANGELOG](CHANGELOG.md).
+Then close and reopen Claude Code: the new version only takes effect then. If the map was running, open it with
+`/neuromapa:abrir --reiniciar`, because the one still running has the old version. Your configuration and what it
+learned stay as they were. To check which version you have, `claude plugin list` shows it next to neuromapa; the
+[CHANGELOG](CHANGELOG.md) (in Spanish) says what each version changed.
 
-## Usar
+## Use
 
-| Qué | Cómo |
+| What | How |
 |---|---|
-| Abrir el mapa en vivo | `/neuromapa:abrir` |
-| Qué se sabe de un tema | `/neuromapa:sobre cómo decide el programador si riega` |
-| Revisar la memoria | `/neuromapa:salud` |
-| Ver si la instalación anda | Pedile a Claude que corra `neuromapa chequeo`: dice qué falta en palabras simples |
-| Probar con notas inventadas | `/neuromapa:abrir --demo` (ver [demo/LEEME.md](demo/LEEME.md)) |
+| Open the live map | `/neuromapa:abrir` |
+| What is known about a topic | `/neuromapa:sobre weather forecast` |
+| Check the memory | `/neuromapa:salud` |
+| Build your `config.json` without editing JSON | `neuromapa init` from your project's folder (with `--auto`, no questions): it adds the project and, only if you say yes, the agent brake (it never turns itself on); if you already had a `config.json`, it merges into it and keeps a copy |
+| Leave folders or files out | A `.neuromapaignore` (one pattern per line, like `.gitignore`) in the data folder, at a project's root, or at the root of a notes folder: whatever matches doesn't show on the map, in the search or in the doctor. The one in the data folder applies to all paths; `!pattern` (re-including) is not supported |
+| Check that the install works | Ask Claude to run `neuromapa chequeo`: it says what is missing in plain words |
+| Try it with made-up notes | `/neuromapa:abrir --demo` (see [demo/LEEME.md](demo/LEEME.md), in Spanish) |
 
-Mientras el plugin está prendido, Claude tiene además el comando `neuromapa` en su consola (`neuromapa --help` lista
-las opciones) y lo puede usar cuando lo necesite. En tu propia terminal ese comando no está; ahí sirve lo de [Sin instalar el plugin](#sin-instalar-el-plugin).
+While the plugin is enabled, Claude also has the `neuromapa` command in its shell (`neuromapa --help` lists
+the options) and can use it when it needs to. That command is not in your own terminal; there, use
+[Without installing the plugin](#without-installing-the-plugin).
 
-El mapa se apaga solo 10 minutos después de cerrar su última pestaña; si lo volvés a abrir mientras está prendido,
-se reusa (con `--reiniciar` arranca uno nuevo). En el mapa, `?` muestra la ayuda y los atajos. `A` pone los nombres genéricos (modo anónimo) y `C` deja solo el cerebro
-(modo cine); para mostrarlo sin enseñar tus notas, usá los dos juntos, porque el modo cine solo no esconde los nombres.
+The map turns itself off 10 minutes after its last tab is closed; opening it again while it runs reuses it
+(`--reiniciar` starts a fresh one). On the
+map, `?` shows help and shortcuts. `A` switches to generic names (anonymous mode) and `C` leaves only the brain
+(cinema mode); to show it without revealing your notes, use both, because cinema mode alone does not hide the names.
 
-## Opciones
+## Options
 
-En `/plugin configure neuromapa@neuromapa` (o en `/config`):
+In `/plugin configure neuromapa@neuromapa` (or in `/config`):
 
-- **Contexto automático en cada pedido** (`servir_contexto`), apagado de fábrica. Prendido, también le recuerda a
-  Claude la nota que se suele leer con cada archivo de código que edita, y que pase a la memoria lo decidido cuando la
-  charla se compacta o cuando cambió varios archivos sin anotar nada (así no se pierde en la próxima compactación).
-  Aun apagado, una vez por chat le avisa a Claude
-  los problemas nuevos de tus notas (rutas o enlaces rotos, memorias sin índice y posibles duplicados).
-- **Carpeta de datos** (`carpeta_datos`): dónde guarda su configuración, el registro en vivo y la página. Si la dejás
-  vacía, usa la carpeta propia del plugin (`~/.claude/plugins/data/neuromapa-neuromapa/`), que se borra al
-  desinstalarlo. Si elegís otra, que sea solo tuya (ver [Privacidad](#privacidad)).
+- **Automatic context on every request** (`servir_contexto`), off by default. When on, it also reminds Claude of the
+  note usually read with each code file it edits, and to write down what was decided when the chat is compacted or
+  after it changed several files without noting anything (so it isn't lost at the next compaction). Even when off, once per chat it tells Claude about new problems in
+  your notes (broken paths or links, memories missing from the index, possible duplicates).
+- **Data folder** (`carpeta_datos`): where it keeps its configuration, the live log and the page. Left empty, it uses
+  the plugin's own folder (`~/.claude/plugins/data/neuromapa-neuromapa/`), which is deleted when you uninstall. If you
+  pick another one, keep it yours alone (see [Privacy](#privacy)).
 
-Sin configurar nada, Neuromapa lee la memoria de Claude Code y tus `CLAUDE.md` de `~/.claude`. Para sumar proyectos,
-documentos, lóbulos o el freno de agentes, escribí un `config.json` en la carpeta de datos; el de
-[demo/config.json](demo/config.json) sirve de ejemplo, y [docs/como-funciona.md](docs/como-funciona.md) explica cada campo.
+With no configuration, Neuromapa reads Claude Code's memory and your `CLAUDE.md` files from `~/.claude`. To add
+projects, documents, lobes or the agent brake, write a `config.json` in the data folder (`neuromapa init` writes it
+for you); [demo/config.json](demo/config.json) is an example, and [docs/how-it-works.md](docs/how-it-works.md)
+explains every field.
 
-## Desinstalar
+## Uninstall
 
 ```
 claude plugin uninstall neuromapa@neuromapa
 claude plugin marketplace remove neuromapa
 ```
 
-Se borra su carpeta de datos, salvo que hayas elegido una propia en `carpeta_datos` o que desinstales con
-`--keep-data`. Tus notas no se tocan: Neuromapa
-no escribe en la memoria por su cuenta. Cuando encuentra un problema se lo cuenta a Claude, y es Claude quien puede
-arreglarlo.
+Its data folder is deleted, unless you chose your own in `carpeta_datos` or uninstall with `--keep-data`. Your notes
+are untouched: Neuromapa never
+writes to the memory on its own. When it finds a problem it tells Claude, and it's Claude who may fix it.
 
-## Privacidad
+## Privacy
 
-- **Nada sale de tu computadora.** No hay telemetría ni servidor propio. El servidor del mapa escucha solo en
-  `127.0.0.1` y pide una clave. Las dos bibliotecas que usa la página (d3 y marked) vienen adentro, en `vendor/`, así
-  que el mapa anda sin internet. Solo si faltaran esos archivos o no coincidieran con su huella, la página las pide a
-  `cdn.jsdelivr.net`, con una huella (SRI) que el navegador comprueba antes de usarlas.
-- **Qué corre en tu PC:** los hooks de Claude Code corren los `hook_*.py` con tu Python. El médico lee la historia de
-  tus proyectos con `git`, solo para leer; el historial guarda las versiones de tus notas con `git`, en un repositorio
-  propio dentro de la carpeta de datos. `/neuromapa:abrir` levanta el servidor del mapa y abre tu navegador. El índice
-  de búsqueda y la lista de problemas se rearman en segundo plano con el mismo Python. Dormir con Claude, si lo
-  prendés, corre tu `claude`. `herramientas/bajar_librerias.py` baja d3 y marked de `cdn.jsdelivr.net`, pero es para
-  quien mantiene el proyecto: ningún hook lo corre. El código de `demo/` es de proyectos inventados y no se ejecuta. Si
-  sumás el conector a la app de escritorio o a Codex, ellos corren `conector_mcp.py` con tu Python, y Codex también
-  `hook_servir.py` si le sumás el hook.
-- **Solo cambia una nota si lo aprobás:** el repaso de la noche propone arreglos y `--aplicar` cambia solo los que
-  elijas. `--partir` (pasar lo viejo de una nota larga a otra nota) y `--renombrar` (cambiarle el nombre a una nota y
-  a lo que la nombra en la memoria) muestran primero el plan y lo hacen recién con el código de ese plan
-  (`--confirmar`); antes copian las notas como estaban a `respaldos/`, dentro de la carpeta de datos. Fuera de eso,
-  Neuromapa no escribe en tus notas. La única excepción la prendés vos: con `partir_sola` en el `config.json`, la
-  pasada de cada día parte sola la memoria que está por llenarse: pasa sus entradas más viejas a una nota de historia
-  o, si no tiene fechas, su segunda mitad a una nota «parte 2». Lo hace con la misma copia de antes y sin perder un
-  renglón, lo anota en `respaldos/partidas.log` y se lo avisa a Claude. Con ese mismo interruptor cuida el índice: si
-  una nota tiene sus historias en renglones sueltos de `MEMORY.md`, los junta en uno, sin cambiar lo que dice cada
-  uno ni perder un enlace, con la misma copia y el mismo aviso. Si la nota o el índice se estaban editando, vuelve a
-  probar a la media hora con un proceso de fondo del mismo Python (ver [cómo funciona](docs/como-funciona.md)). Viene
-  apagado.
-- **Reglas y skills, solo si las confirmás:** `--reglas` y `--recetas` proponen pasar una memoria a regla por carpeta
-  o una receta a skill, y solo leen. `--regla` y `--receta` muestran el texto y, recién con el código de ese texto
-  (`--confirmar`), escriben un archivo fuera de la memoria: en `.claude/rules/` o `.claude/skills/` del proyecto (o en
-  tu carpeta personal de skills, si la nota no es de ningún proyecto). Ese archivo copia texto de tu memoria a la
-  carpeta del proyecto: si el proyecto se sube a un repositorio y `.claude/` no está ignorada, viaja con él. No pisan
-  un archivo que no hayan escrito ellos.
-- **Dormir con Claude, solo si lo prendés** (`dormir_con_claude` en el `config.json`): la pasada de cada día le manda a
-  Claude, con tu propio Claude Code, renglones de tus notas y los cambios de algunos commits (nunca los de archivos
-  sensibles), igual que en cualquier charla, y gasta de tu cuenta hasta el tope que pongas por día.
-- **Para contar tokens y errores**, `--salud`, el freno y las lecciones leen las charlas que guarda Claude Code en
-  `~/.claude/projects`. No las copian ni las mandan a ningún lado. El aprendizaje también las lee una vez, para
-  arrancar sabiendo algo: de cada una saca solo qué archivos se leyeron o editaron juntos, nunca lo que dicen.
-- **`--charlas` busca en esas charlas solo cuando se lo pedís**: lee lo que escribiste vos y lo que respondió Claude
-  (nunca lo que devolvieron las herramientas, los comandos ni lo que Claude piensa por dentro), no guarda copia ni
-  índice y tapa lo que parece una clave antes de mostrarlo. Claude Code borra las charlas de la terminal a los 30 días
-  (`cleanupPeriodDays`); las de la app de escritorio las guarda siempre.
-- **El registro en vivo guarda rutas, tipos de herramienta y cantidades**, nunca el texto de tus mensajes, los comandos
-  que corre Claude, lo que busca ni direcciones web completas. Cuando Claude Code carga una regla por carpeta, anota
-  cuál regla fue (su ruta), para que `--reglas` cuente cuánto se usa: nunca su texto ni el archivo que la hizo cargar.
-  Lo de más de 90 días se borra solo (queda un resumen por día); se cambia con `borrar_registros_dias` en el
-  `config.json`, y 0 es nunca.
-- **Lo aprendido son rutas y números** (`en-vivo/aprendido.json`, sacado de ese registro): qué archivos se usaron juntos
-  y qué notas recomendadas se leyeron. Se apaga con `"aprender": false` en el `config.json`.
-- **La página (`cerebro.html`) lleva adentro el texto de tus notas**, aun en modo anónimo: no la compartas. Para mostrar
-  el mapa, compartí una captura o un video hecho en modo anónimo, o la copia que baja el botón **Sin notas** (mismas
-  neuronas y conexiones, nombres genéricos, sin textos ni rutas).
-- **El historial (`historial/` en la carpeta de datos) guarda cada versión de tus notas de memoria**, para que nada de
-  lo que se borre se pierda. Queda en tu PC, nace cerrado para tu cuenta y, como la página, no se comparte. No guarda
-  los archivos delicados por el nombre (`.env`, `id_rsa`, `.ssh/`…) ni las carpetas ocultas. Lo que entra queda en las
-  versiones viejas: si alguna vez anotaste algo que no tendría que estar, borrá la carpeta `historial/` y vuelve a
-  empezar desde ahí. `--sobre` y `--buscar` con `--al FECHA` responden con la memoria como estaba ese día: para eso
-  copian esa versión a la carpeta temporal de tu cuenta y la borran al terminar. `--cambios` y el aviso «cambió el…»
-  de `--sobre` solo leen ese historial para comparar versiones: no guardan nada.
-- Lo que Claude lee de Neuromapa va a Anthropic como cualquier archivo que Claude abre. Si lo conectás a Codex, lo que
-  Codex lee (y la pista de cada pedido, si le sumás el hook) va a OpenAI; lo que tiene forma de clave sale tapado.
-- **La carpeta de datos tiene que ser solo tuya**, no una compartida ni la raíz de un disco que usan otras cuentas de la
-  PC: quien pueda escribir ahí puede cambiar lo que Neuromapa le pasa a Claude. Las carpetas que crea Neuromapa nacen
-  cerradas para tu cuenta, y `/neuromapa:salud` avisa (con el comando para cerrarla) si otra cuenta puede escribir en
-  la carpeta de datos o en la del programa.
+- **Nothing leaves your computer.** No telemetry, no server of ours. The map's server only listens on `127.0.0.1` and
+  asks for a key. The two libraries the page uses (d3 and marked) ship inside, in `vendor/`, so the map works offline.
+  Only if those files were missing or didn't match their hash would the page fetch them from `cdn.jsdelivr.net`, with
+  a hash (SRI) the browser checks before using them.
+- **What runs on your PC:** Claude Code's hooks run the `hook_*.py` files with your Python. The doctor reads your
+  projects' history with `git`, read-only; the history keeps your notes' versions with `git`, in its own repository
+  inside the data folder. `/neuromapa:abrir` starts the map's server and opens your browser. The search index and the
+  problem list are rebuilt in the background with the same Python. Sleeping with Claude, if you turn it on, runs your
+  `claude`. `herramientas/bajar_librerias.py` downloads d3 and marked from `cdn.jsdelivr.net`, but it is for whoever
+  maintains the project: no hook runs it. The code in `demo/` belongs to made-up projects and is never run. If you add
+  the connector to the desktop app or to Codex, they run `conector_mcp.py` with your Python, and Codex also runs
+  `hook_servir.py` if you add the hook.
+- **It only changes a note if you approve it:** the nightly pass proposes fixes and `--aplicar` changes only the ones
+  you pick. `--partir` (move the old part of a long note into another note) and `--renombrar` (rename a note and
+  whatever names it in the memory) first show the plan and only do it with that plan's code (`--confirmar`); before
+  that they copy the notes as they were to `respaldos/`, inside the data folder. Other than that, Neuromapa doesn't
+  write to your notes. The one exception is something you turn on: with `partir_sola` in `config.json`, the daily pass
+  splits a memory that is about to fill up by itself: it moves its oldest entries into a history note or, if it has no
+  dates, its second half into a "part 2" note. It does so with the same backup and without losing a line, logs it in
+  `respaldos/partidas.log` and tells Claude about it. The same switch also looks after the index: if a note has its
+  history notes on separate lines of `MEMORY.md`, it joins them into one line, without changing what each one says or
+  losing a link, with the same backup and the same notice. If the note or the index was being edited, it tries again
+  half an hour later with a background process of the same Python (see [how it works](docs/how-it-works.md)). It is
+  off by default.
+- **Rules and skills, only if you confirm them:** `--reglas` and `--recetas` suggest turning a memory into a
+  path-scoped rule or a recipe into a skill, and are read-only. `--regla` and `--receta` show the text and, only with
+  that text's code (`--confirmar`), write one file outside the memory: in the project's `.claude/rules/` or
+  `.claude/skills/` (or in your personal skills folder, if the note belongs to no project). That file copies text from
+  your memory into the project folder: if the project is pushed to a repository and `.claude/` is not ignored, it
+  travels with it. They never overwrite a file they didn't write.
+- **Sleeping with Claude, only if you turn it on** (`dormir_con_claude` in `config.json`): the daily pass sends Claude,
+  through your own Claude Code, lines from your notes and the changes of some commits (never those of sensitive files),
+  just like any chat, and spends from your account up to the daily cap you set.
+- **To count tokens and errors**, `--salud`, the brake and the lessons read the chats Claude Code keeps in
+  `~/.claude/projects`. They don't copy them or send them anywhere. Learning also reads them once, to start out
+  knowing something: from each one it only takes which files were read or edited together, never what they say.
+- **`--charlas` searches those chats only when you ask**: it reads what you wrote and what Claude answered (never what
+  the tools returned, the commands, or Claude's internal thinking), keeps no copy or index, and masks anything that
+  looks like a key before showing it. Claude Code deletes terminal chats after 30 days (`cleanupPeriodDays`); it keeps
+  desktop app chats forever.
+- **The live log keeps paths, tool types and counts**, never the text of your messages, the commands Claude runs, what
+  it searches for, or full web addresses. When Claude Code loads a path-scoped rule, it notes which rule it was (its
+  path), so `--reglas` can count how much it is used: never its text or the file that made it load. Anything older
+  than 90 days is deleted on its own (a per-day summary stays); change it with `borrar_registros_dias` in
+  `config.json`, where 0 means never.
+- **What it learns is paths and numbers** (`en-vivo/aprendido.json`, drawn from that log): which files were used
+  together and which recommended notes were read. Turn it off with `"aprender": false` in `config.json`.
+- **The page (`cerebro.html`) contains the text of your notes**, even in anonymous mode: don't share it. To show the
+  map, share a screenshot or a video made in anonymous mode, or the copy from the **Sin notas** ("No notes") button (same neurons and
+  connections, generic names, no text or paths).
+- **The history (`historial/` in the data folder) keeps every version of your memory notes**, so nothing that gets
+  deleted is lost. It stays on your PC, starts closed to your account and, like the page, is not to be shared. It skips
+  files that look sensitive by name (`.env`, `id_rsa`, `.ssh/`…) and hidden folders. Whatever goes in stays in the old
+  versions: if you ever wrote down something that shouldn't be there, delete the `historial/` folder and it starts over
+  from there. `--sobre` and `--buscar` with `--al DATE` answer with the memory as it was that day: to do so they copy
+  that version to your account's temp folder and delete it when done. `--cambios` and the “cambió el…” ("changed on…") notice in
+  `--sobre` only read that history to compare versions: they store nothing. The **Historial** section in a note's
+  panel reads it the same way (read-only, over the map's local server, only for notes the map already knows) and never
+  shows anything in anonymous mode.
+- Whatever Claude reads from Neuromapa goes to Anthropic, like any file Claude opens. If you connect it to Codex,
+  whatever Codex reads (and the hint on every request, if you add the hook) goes to OpenAI; anything shaped like a
+  key comes out masked.
+- **The data folder must be yours alone**, not a shared folder or the root of a drive other accounts on the PC use:
+  whoever can write there can change what Neuromapa passes to Claude. The folders Neuromapa creates start closed to your
+  account, and `/neuromapa:salud` warns (with the command to close it) if another account can write to the data folder
+  or the program's folder.
 
-## Sin instalar el plugin
+## Without installing the plugin
 
 ```
 git clone https://github.com/lumiel777/neuromapa neuromapa
@@ -243,24 +264,26 @@ cd neuromapa
 sh bin/neuromapa abrir --demo
 ```
 
-En Windows, desde PowerShell o `cmd`: `bin\neuromapa.cmd abrir --demo`. Cada lanzador busca solo un Python 3.10 o más
-nuevo: `bin/neuromapa` prueba `python3`, `python` y `py`, y `bin\neuromapa.cmd` prueba `py -3` y `python`.
-`sh bin/neuromapa --help` (o `bin\neuromapa.cmd --help`) lista todo lo que hace la consola, y
-`python3 herramientas/prueba_humo.py` (en Windows, `py -3 herramientas/prueba_humo.py`) corre las pruebas sin tocar
-nada tuyo.
+On Windows, from PowerShell or `cmd`: `bin\neuromapa.cmd abrir --demo`. Each launcher finds a Python 3.10 or newer on
+its own: `bin/neuromapa` tries `python3`, `python` and `py`, and `bin\neuromapa.cmd` tries `py -3` and `python`.
+`sh bin/neuromapa --help` (or `bin\neuromapa.cmd --help`) lists everything the terminal tool does, and
+`python3 herramientas/prueba_humo.py` (on Windows, `py -3 herramientas/prueba_humo.py`) runs the tests without
+touching anything of yours.
 
-Sin el plugin no hay hooks: el mapa muestra tus notas, pero no se ve lo que hacen los chats en vivo, no aprende de eso
-y Claude no recibe los avisos ni el contexto automático. Para eso, instalá el plugin.
+Without the plugin there are no hooks: the map shows your notes, but not what the chats are doing live, it doesn't
+learn from that, and Claude gets neither the warnings nor the automatic context. For that, install the plugin.
 
-## Estado
+## Status
 
-Versión 0.1, en prueba. Probado en Windows y en Linux; en Mac todavía no. La [wiki](https://github.com/lumiel777/neuromapa/wiki)
-tiene la guía paso a paso, las preguntas frecuentes y los problemas más comunes con su solución. Si te invitaron a
-probarlo, seguí [docs/probar.md](docs/probar.md). Si usás Obsidian, [docs/obsidian.md](docs/obsidian.md) cuenta cómo
-usarlos juntos. Si algo falla, abrí un issue; si es de seguridad, mirá [SECURITY.md](SECURITY.md).
-Para colaborar, [CONTRIBUTING.md](CONTRIBUTING.md); los cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+Version 0.1, being tested. Tested on Windows and Linux; not yet on Mac. The [wiki](https://github.com/lumiel777/neuromapa/wiki)
+has a step-by-step guide, FAQ and troubleshooting (in Spanish, with an
+[English summary](https://github.com/lumiel777/neuromapa/wiki/English)). If you were invited to test it, follow
+[docs/testing.md](docs/testing.md). If you use Obsidian, [docs/obsidian.en.md](docs/obsidian.en.md) explains how
+to use both on the same folder. If something breaks, open an issue; for security problems, see
+[SECURITY.md](SECURITY.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md); changes per version
+are in [CHANGELOG.md](CHANGELOG.md) (in Spanish).
 
-## Licencia
+## License
 
-[MIT](LICENSE). Trae adentro, sin cambios, los módulos de d3 que usa la página (ISC; `d3-ease`, BSD) y marked (MIT):
-ver [vendor/LICENCIAS.md](vendor/LICENCIAS.md).
+[MIT](LICENSE). It ships, unchanged, the d3 modules the page uses (ISC; `d3-ease`, BSD) and marked (MIT): see
+[vendor/LICENCIAS.md](vendor/LICENCIAS.md).

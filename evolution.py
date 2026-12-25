@@ -349,6 +349,10 @@ def night(folder, now=None, population=NIGHT_POPULATION, generations=NIGHT_GENER
     now = time.time() if now is None else now
     state = read_state(folder)
     rollback = check_rollback(folder, state, now)
+    if not ADOPTION_ENABLED:
+        if rollback:
+            save_state(folder, state)
+        return {"adopted": False, "reason": "la adopción está apagada", "rollback": rollback}
     last_run = numero(state.get("last_run"))
     if last_run and now - last_run < TEST_DAYS * DAY:
         if rollback:

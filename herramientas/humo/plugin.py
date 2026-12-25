@@ -34,6 +34,7 @@ def revisar_opciones_nombradas(t):
     seccion("Las opciones que nombran las skills, la documentación y los avisos existen")
     consola = set(RE_OPCION.findall(correr([str(CARPETA / "cerebro.py"), "--help"]).stdout))
     abrir = set(servidor.OPCIONES)
+    init_options = set(importlib.import_module("init_wizard").OPTIONS)
     hooks = {o for archivo in CARPETA.glob("hook_*.py")
              for o in re.findall(r'"(--[a-z][\w-]*)" in sys\.argv', archivo.read_text(encoding="utf-8"))}
     publico = CARPETA / "publico" if (CARPETA / "publico").is_dir() else CARPETA
@@ -58,10 +59,12 @@ def revisar_opciones_nombradas(t):
                     anotar(opcion, hooks, lugar)
             for m in RE_DESPUES_DEL_COMANDO.finditer(renglon):
                 for opcion in RE_OPCION.findall(m.group(1)):
-                    anotar(opcion, abrir if m.group(1).lstrip().startswith("abrir") else consola, lugar)
+                    first_word = m.group(1).lstrip()
+                    anotar(opcion, abrir if first_word.startswith("abrir") else init_options if first_word.startswith("init")
+                           else consola, lugar)
             if archivo.suffix == ".md" and not RE_OTRO_PROGRAMA.search(renglon):
                 for m in RE_OPCION_SUELTA.finditer(renglon):
-                    anotar(m.group(1), consola | abrir | hooks, lugar)
+                    anotar(m.group(1), consola | abrir | hooks | init_options, lugar)
     probar("cada --opción que las skills, el README, las guías, la wiki y los avisos le dicen a Claude que corra existe en "
            "--help de la consola, en «neuromapa abrir» o en el hook que la nombra (si se renombra una, Claude recibía una "
            "orden que falla); y la búsqueda encontró de verdad qué revisar",
@@ -69,7 +72,7 @@ def revisar_opciones_nombradas(t):
            (faltan, len(consola), len(documentos), len(nombradas)))
 
 
-NO_SON_CONSULTAS = {"--al", "--aplicar", "--chequeo", "--confirmar", "--cuantos", "--demo", "--descartar",
+NO_SON_CONSULTAS = {"--al", "--aplicar", "--chequeo", "--confirmar", "--cuantos", "--demo", "--demo-en", "--descartar",
                     "--descartar-aviso", "--descripcion", "--destino", "--dormir", "--gancho", "--help", "--json",
                     "--motivo", "--mover", "--olvidar", "--partir", "--partir-llenas", "--plantilla", "--por-partir",
                     "--recuperar-aviso", "--regla", "--renombrar", "--salida", "--sugerencias", "--titulo", "--todo",
@@ -223,7 +226,7 @@ def revisar_plugin(t):
     seccion("Plugin neuromapa (carpeta de datos, arranque, Python y hooks)")
     codigo = t / "codigo-plugin"
     codigo.mkdir()
-    for nombre in ("donde.py", "archivos.py"):
+    for nombre in ("donde.py", "archivos.py", "permisos.py"):
         shutil.copy2(CARPETA / nombre, codigo / nombre)
     casa = t / "casa-plugin"
     apuntada = t / "datos-apuntados"

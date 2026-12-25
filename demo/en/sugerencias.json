@@ -1,0 +1,17 @@
+[
+ {
+  "de": "memory-nursery:irrigation-sensors.md",
+  "a": "nursery-docs:SENSOR-GUIDE.md",
+  "motivo": "the memory summarises the wiring and calibration guide"
+ },
+ {
+  "de": "memory-trailbot:trail-scoring.md",
+  "a": "trailbot-docs:SCORING.md",
+  "motivo": "same formula: the memory is the short version"
+ },
+ {
+  "de": "ideas:IDEAS.md",
+  "a": "memory-nursery:idea-mobile-app.md",
+  "motivo": "the app for Dana appears in both"
+ }
+]

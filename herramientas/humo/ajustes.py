@@ -53,6 +53,16 @@ def revisar_configuracion(t):
     seccion("Configuración (la que arma sola, los alias y los errores)")
     revisar_config_rota(t)
     revisar_nombre_raro(t)
+    rejected = {}
+    for key, value in (("podar_si_contiene", [""]), ("excluir_fragmentos", ["  "]), ("excluir_claude_bajo", [""]),
+                       ("carpetas_pesadas", [{"contiene": "", "bajar_solo": {}}])):
+        try:
+            configuracion.armar({key: value}, t)
+            rejected[key] = "se aceptó"
+        except configuracion.ConfigInvalida as error:
+            rejected[key] = str(error)
+    probar("un texto vacío en las listas que descartan carpetas se rechaza con un aviso (antes podaba todas las subcarpetas "
+           "sin decir nada)", all("vacío" in m for m in rejected.values()), rejected)
     casa = t / "casa-claude"
     for nombre in ("C--x-uno", "C--x-dos"):
         (casa / "projects" / nombre / "memory").mkdir(parents=True)
@@ -184,7 +194,7 @@ def revisar_configuracion(t):
     (ilegible / "memory").mkdir(parents=True)
     (ilegible / "memory" / "MEMORY.md").write_text("# Memoria\n\n- [Mala](mala.md) — una nota que no se puede leer\n",
                                                    encoding="utf-8")
-    (ilegible / "memory" / "mala.md").write_bytes(b"---\nname: mala\n---\n\x81\x8d\x8f\x90\x9d\n")
+    (ilegible / "memory" / "mala.md").write_bytes(b"x\n" * (8 * 1024 * 1024 + 1))
     (ilegible / "config.json").write_text(json.dumps({"fuentes": [{"id": "memoria", "nombre": "Memoria", "memoria": True,
                                                                    "raices": [["memory", False, ""]]}]}), encoding="utf-8")
     r = correr([str(CARPETA / "cerebro.py"), "--salud"], espera=120, CEREBRO_CONFIG=str(ilegible / "config.json"))
@@ -438,6 +448,33 @@ def revisar_handoffs(t):
            and not any(a["clase"] in ("responde", "cadena") for a in sin.get("aristas", []))
            and sin.get("handoffs") is None and not sin.get("salud", {}).get("handoffsAbiertos"),
            sin.get("error") or [n["tipo"] for n in sin.get("nodos", [])])
+    for numero, texto in ((40, "Escrito el 2026-09-20."), (202612241830, "Escrito el 2026-12-24.")):
+        (carpeta / f"PASE_{numero}.md").write_text(f"# Pase {numero}\n\n{texto}\n", encoding="utf-8", newline="\n")
+    fechado = armar("con-fecha", {"prefijo": "PASE", "nombre": "Pases", "lados": lados})
+    chain = [a.get("contexto", a.get("texto", "")) for a in fechado.get("aristas", []) if a["clase"] == "cadena"]
+    probar("un pase nombrado con la fecha (PASE_202612241830) no tumba el armado y no se toma como número de orden: antes "
+           "armaba la lista de los que faltan y moría de memoria", len(fechado.get("nodos", [])) == 5
+           and any("PASE_202612241830" in str(x) and "existe" not in str(x) and "faltan" not in str(x) for x in chain),
+           fechado.get("error") or chain)
+    probar("un salto grande en la numeración se resume, sin enumerar cada número", any("faltan 36 entre el 3 y el 40" in str(x)
+           for x in chain), chain)
+    twins = t / "handoffs-twins"
+    for side in ("alfa", "beta"):
+        (twins / side).mkdir(parents=True)
+        for numero in (1, 2):
+            (twins / side / f"PASE_{numero}.md").write_text(f"# Pase {numero} de {side}\n\nSigue lo del PASE_1.\n",
+                                                             encoding="utf-8", newline="\n")
+    config = {"usuario": "Ana", "handoffs": {"prefijo": "PASE"}, "fuentes": [
+        {"id": side, "raices": [[str(twins / side), False, ""]], "patron": "PASE*.md"} for side in ("alfa", "beta")]}
+    (t / "twins.json").write_text(json.dumps(config), encoding="utf-8")
+    correr([str(CARPETA / "cerebro.py"), "--json", str(t / "twins-datos.json"), "--salida", str(t / "twins.html")],
+           espera=300, CEREBRO_CONFIG=str(t / "twins.json"))
+    edges = {(a["de"], a["a"]) for a in json.loads((t / "twins-datos.json").read_text(encoding="utf-8"))["aristas"]
+             if a["clase"] in ("cadena", "mencion")}
+    probar("dos PASE_1.md con el mismo número en dos fuentes no se pisan: cada uno sigue y menciona al de su carpeta",
+           all((f"{side}:PASE_2.md", f"{side}:PASE_1.md") in edges and (f"{side}:PASE_1.md", f"{side}:PASE_2.md") in edges
+               for side in ("alfa", "beta"))
+           and not any(a.split(":")[0] != b.split(":")[0] for a, b in edges), edges)
     roto = t / "config-handoffs-roto.json"
     roto.write_text('{"handoffs": {"nombre": "sin prefijo"}}', encoding="utf-8")
     try:

@@ -404,7 +404,7 @@ def vigentes(ruta, carpetas, guardadas):
     if carpeta not in guardadas:
         guardadas[carpeta] = versiones_con_archivos(carpeta)
     lista = guardadas[carpeta]
-    propia = next((r for r in rutas_del_historial(carpeta, lista) if os.path.normcase(r) == relativa), None)
+    propia = next((r for r in rutas_del_historial(carpeta, lista) if os.path.normcase(r).replace(os.sep, "/") == relativa), None)
     if propia is None:
         return []
     texto, comienzos, numeros = con_renglones(leer(ruta))

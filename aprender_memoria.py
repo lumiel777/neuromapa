@@ -3,10 +3,10 @@ import zlib
 from registro import numero, sin_lecturas
 
 from aprender_comun import (APOYO, CAMPOS_DIA, DECIMALES, DESPUES_DE_PISTA, DIAS, HUECO, MINIMO, MISMO_PEDIDO, OLVIDOS, PARES,
-                            PESO_PISTA, PESO_PROPIO, PISTAS_ABIERTAS, RE_WORKTREE, SEGUIR, TOQUES, VECINOS_GUARDADOS,
-                            VENTANA, VERSION, VIDA_CHARLA, VIDA_MEDIA, VISTOS, VISTOS_CHARLA, clave, dia_de, es_de_codigo,
-                            es_nota, es_numero, learned_genes, nombre, numeros, proyecto_de, raices, rutas_de, tabla, textos,
-                            util)
+                            PESO_PISTA, PESO_PROPIO, PISTAS_ABIERTAS, READABLE_VERSIONS, RE_WORKTREE, SEGUIR, TOQUES,
+                            VECINOS_GUARDADOS, VENTANA, VERSION, VIDA_CHARLA, VIDA_MEDIA, VISTOS, VISTOS_CHARLA, clave, dia_de, es_de_codigo,
+                            es_nota, es_numero, learned_genes, nombre, numeros, proyecto_de, raices, rutas_de, servable,
+                            tabla, textos, util)
 
 
 def abierto_valido(v):
@@ -60,6 +60,86 @@ def veces_validas(valor):
     return {c: float(w) for c, w in tabla(valor).items() if es_numero(w)}
 
 
+def servable_links(lazos):
+    kept = ((a, {b: w for b, w in near.items() if servable(b)}) for a, near in lazos.items() if servable(a))
+    return {a: near for a, near in kept if near}
+
+
+def pack_state(data):
+    files = {}
+
+    def index(c):
+        return files.setdefault(c, len(files))
+
+    def links(table):
+        both, one = [], []
+        for a, near in table.items():
+            for b, w in near.items():
+                if table.get(b, {}).get(a) != w:
+                    one.extend((index(a), index(b), w))
+                elif a < b:
+                    both.extend((index(a), index(b), w))
+        return {"both": both, "one": one}
+
+    def pairs(table):
+        return [x for c, value in table.items() for x in (index(c), value)]
+
+    packed = {k: v for k, v in data.items() if k not in ("lazos", "veces", "rutas", "viejo")}
+    packed["links"] = links(data["lazos"])
+    packed["counts"] = pairs(data["veces"])
+    packed["paths"] = pairs(data["rutas"])
+    packed["viejo"] = {"links": links(data["viejo"]["lazos"]), "counts": pairs(data["viejo"]["veces"])}
+    packed["files"] = list(files)
+    return packed
+
+
+def flat_items(flat, size):
+    return zip(*[iter(flat if isinstance(flat, list) else ())] * size)
+
+
+def known(files, i):
+    return files[i] if type(i) is int and 0 <= i < len(files) else None
+
+
+def unpack_links(files, packed):
+    table = {}
+    total = len(files)
+    for kind, mirrored in (("both", True), ("one", False)):
+        for i, j, w in flat_items(tabla(packed).get(kind), 3):
+            if type(i) is not int or type(j) is not int or not (0 <= i < total and 0 <= j < total):
+                continue
+            a, b = files[i], files[j]
+            if a is None or b is None or not es_numero(w):
+                continue
+            table.setdefault(a, {})[b] = float(w)
+            if mirrored:
+                table.setdefault(b, {})[a] = float(w)
+    return table
+
+
+def unpack_counts(files, flat):
+    return {known(files, i): float(w) for i, w in flat_items(flat, 2) if known(files, i) is not None and es_numero(w)}
+
+
+def unpack_state(data):
+    names = data.get("files")
+    names = [c if isinstance(c, str) else None for c in names] if isinstance(names, list) else []
+    files = [c if c is not None and servable(c) else None for c in names]
+    old = tabla(data.get("viejo"))
+    paths = {known(names, i): r for i, r in flat_items(data.get("paths"), 2) if known(names, i) is not None}
+    return (unpack_links(files, data.get("links")), unpack_counts(files, data.get("counts")),
+            unpack_links(files, old.get("links")), unpack_counts(files, old.get("counts")), paths)
+
+
+def read_learned(data):
+    if "files" in data:
+        return unpack_state(data)
+    old = tabla(data.get("viejo"))
+    counts = [{c: w for c, w in veces_validas(x).items() if servable(c)} for x in (data.get("veces"), old.get("veces"))]
+    return (servable_links(lazos_validos(data.get("lazos"))), counts[0],
+            servable_links(lazos_validos(old.get("lazos"))), counts[1], tabla(data.get("rutas")))
+
+
 def podar_lazos(lazos, veces):
     for a in list(lazos):
         vecinos = {b: w for b, w in lazos[a].items() if w >= MINIMO}
@@ -87,18 +167,14 @@ class Memoria:
         self.own_weight = float(genes.get("own_weight", PESO_PROPIO))
         self.hint_weight = float(genes.get("hint_weight", PESO_PISTA))
         crudo = datos if isinstance(datos, dict) else {}
-        datos = crudo if crudo.get("version") == VERSION else {}
+        datos = crudo if crudo.get("version") in READABLE_VERSIONS else {}
         self.olvidos = olvidos_validos(crudo.get("olvidos"))
         self.hecho = numero(datos.get("hecho"))
         self.hasta = numero(datos.get("hasta"))
-        self.lazos = lazos_validos(datos.get("lazos"))
-        self.veces = veces_validas(datos.get("veces"))
-        viejo = tabla(datos.get("viejo"))
-        self.viejo_lazos = lazos_validos(viejo.get("lazos"))
-        self.viejo_veces = veces_validas(viejo.get("veces"))
+        self.lazos, self.veces, self.viejo_lazos, self.viejo_veces, paths = read_learned(datos)
         self.pistas = {c: list(v) for c, v in tabla(datos.get("pistas")).items() if numeros(v, 2)}
         self.codigo = {c: list(v) for c, v in tabla(datos.get("codigo")).items() if numeros(v, 2)}
-        self.rutas = {c: RE_WORKTREE.sub("", r, count=1) for c, r in tabla(datos.get("rutas")).items() if isinstance(r, str)}
+        self.rutas = {c: RE_WORKTREE.sub("", r, count=1) for c, r in paths.items() if isinstance(r, str)}
         self.abiertos = {k: v for k, v in tabla(datos.get("abiertos")).items() if abierto_valido(v)}
         self.pendientes = {}
         for k, v in tabla(datos.get("pendientes")).items():
@@ -146,7 +222,7 @@ class Memoria:
         return b is not None and bool(pares) and pares.get(par_olvidado(a, b), -1.0) >= t
 
     def sumar(self, a, b, w, t=None):
-        if a == b or (t is not None and self.olvidado(t, a, b)):
+        if a == b or not (servable(a) and servable(b)) or (t is not None and self.olvidado(t, a, b)):
             return
         for x, y in ((a, b), (b, a)):
             vecinos = self.lazos.setdefault(x, {})
@@ -247,7 +323,7 @@ class Memoria:
         abierto["ventana"] = (ventana + [c])[-self.window:]
         vistos = abierto.get("vistos") if isinstance(abierto.get("vistos"), list) else []
         if c not in vistos:
-            if not nota_de_agente:
+            if not nota_de_agente and servable(c):
                 self.veces[c] = self.veces.get(c, 0.0) + p
             abierto["vistos"] = (vistos + [c])[-VISTOS:]
             if es_de_codigo(c):
@@ -343,7 +419,8 @@ class Memoria:
                 par = self.codigo.setdefault(n, [0.0, 0.0])
                 par[0] += p
                 par[1] += p if n in pendiente["vistos"] else 0.0
-            if pendiente["notas"] and pendiente["despues"] and not self.olvidado(t, pendiente["notas"][0]):
+            if pendiente["notas"] and pendiente["despues"] and servable(pendiente["notas"][0]) \
+                    and not self.olvidado(t, pendiente["notas"][0]):
                 primera = pendiente["notas"][0]
                 self.veces[primera] = self.veces.get(primera, 0.0) + self.hint_weight * p
                 for c in pendiente["despues"]:

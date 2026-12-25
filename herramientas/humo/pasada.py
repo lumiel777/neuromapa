@@ -42,8 +42,9 @@ def revisar_dormir(t):
                and any("--aplicar" in x and "Ana" in x for x in lineas), lineas)
         primero = dormir.aviso(carpeta, "sesion01", "neuromapa", "Ana", 1000)
         segundo = dormir.aviso(carpeta, "sesion02", "neuromapa", "Ana", 1001)
-        probar("el aviso sale una sola vez por pasada, dice cómo verlos y que Neuromapa no toca las notas solo",
-               bool(primero) and "--propuestas" in primero and "no toca las notas solo" in primero and segundo is None,
+        probar("el aviso sale una sola vez por pasada, dice cómo verlos, que Neuromapa no aplica arreglos solo y que "
+               "partir sí lo hace solo si está prendido",
+               bool(primero) and "--propuestas" in primero and "no aplica arreglos solo" in primero and "partir_sola" in primero and segundo is None,
                (primero, segundo))
         probar("--salud cuenta las propuestas pendientes", "--propuestas" in (dormir.linea_salud(carpeta) or ""),
                dormir.linea_salud(carpeta))
@@ -111,6 +112,40 @@ def revisar_dormir(t):
                 os.remove(os.path.join(carpeta, nombre))
             except OSError:
                 pass
+
+
+def check_apply_backup(t):
+    seccion("Aplicar un arreglo deja copia y no pisa lo que otro escribió en el medio")
+    dormir = importlib.import_module("dormir")
+    ordenar = importlib.import_module("ordenar")
+    folder = t / "apply-backup"
+    folder.mkdir()
+    note = folder / "nota.md"
+    before = b"\xef\xbb\xbf# Nota\r\n\r\nHay 3 canteros.\r\nOtra cosa.\r\n"
+    proposal = {"id": "p1", "linea": 3, "antes": "Hay 3 canteros.", "tipo": "cifra", "viejo": "3", "nuevo": "4",
+                "ruta": str(note)}
+    note.write_bytes(before)
+    errors = dormir.aplicar_en_archivo(str(note), [proposal], [], str(folder))
+    copies = list((folder / "respaldos").glob("*-aplicar*/1-nota.md"))
+    probar("antes de cambiar la nota guarda una copia como estaba, y respeta su BOM y sus finales de renglón",
+           not errors and note.read_bytes() == before.replace(b"3 canteros", b"4 canteros")
+           and len(copies) == 1 and copies[0].read_bytes() == before, (errors, note.read_bytes(), copies))
+    note.write_bytes(before)
+    real = ordenar.respaldar
+
+    def backup_then_edit(*args, **kwargs):
+        saved = real(*args, **kwargs)
+        note.write_bytes(before + b"Lo agrego un chat.\r\n")
+        return saved
+
+    ordenar.respaldar = backup_then_edit
+    try:
+        errors = dormir.aplicar_en_archivo(str(note), [proposal], [], str(folder))
+    finally:
+        ordenar.respaldar = real
+    probar("si la nota cambia mientras se hace el arreglo, no la pisa y lo dice",
+           "cambió" in errors.get("p1", "") and note.read_bytes() == before + b"Lo agrego un chat.\r\n",
+           (errors, note.read_bytes()))
 
 
 def revisar_dormir_claude(t):
@@ -225,6 +260,38 @@ def revisar_dormir_claude(t):
         probar("lo que ya revisó no lo vuelve a preguntar (no gasta) y lo vuelve a proponer igual",
                len(llamadas) == antes and r2["reemplazos"].get(item["id"], {}).get("tipo") == "marca"
                and [p["ruta"] for p in r2["nuevas"]] == [str(nota_a)], len(llamadas) - antes)
+        def pair_calls(since):
+            return [c for c in llamadas[since:] if "PrecioPase" in c["pedido"]]
+
+        original_a = nota_a.read_text(encoding="utf-8")
+        nota_a.write_text("# Precio del pase\n\n" + "Un apunte que no nombra nada.\n\n" * 6
+                          + original_a.split("\n\n", 1)[1].rstrip() + "\nY otro apunte debajo.\n",
+                          encoding="utf-8", newline="\n")
+        start = len(llamadas)
+        moved = dormir_claude.revisar(armar_cerebro(t), [], r1["memo"], opciones, ahora + 60, llamar_a=falso(bien),
+                                      repos=[str(repo)])
+        probar("escribir alrededor de un pasaje ya revisado no lo vuelve a encolar (no se paga de nuevo), y el choque "
+               "sigue señalando el renglón en su lugar de hoy",
+               not pair_calls(start) and len(moved["nuevas"]) == 1 and moved["nuevas"][0]["linea"] == 15
+               and moved["nuevas"][0]["antes"] == choque["antes"] and moved["memo"]["ultima"]["faltan"] == 0,
+               (len(pair_calls(start)), moved["nuevas"], moved["memo"]["ultima"]))
+        nota_a.write_text(original_a.replace("cobra USD 4", "cobra USD 5"), encoding="utf-8", newline="\n")
+        start = len(llamadas)
+        dormir_claude.revisar(armar_cerebro(t), [], r1["memo"], opciones, ahora + 60,
+                              llamar_a=falso(bien, pares=lambda p: {"pares": []}), repos=[str(repo)])
+        probar("si cambia el renglón que nombra lo compartido, el par sí se vuelve a preguntar",
+               len(pair_calls(start)) == 1, len(pair_calls(start)))
+        nota_a.write_text(original_a, encoding="utf-8", newline="\n")
+        cerebro = armar_cerebro(t)
+        old_memo = {c["legacy"]: {k: v for k, v in r1["memo"]["pares"][c["clave"]].items() if k not in ("links", "ta", "tb")}
+                    for c in dormir_claude.candidatos(cerebro) if c["clave"] in r1["memo"]["pares"]}
+        start = len(llamadas)
+        adopted = dormir_claude.revisar(cerebro, [], dict(r1["memo"], pares=old_memo), opciones, ahora + 60,
+                                        llamar_a=falso(bien), repos=[str(repo)])
+        probar("lo revisado con la versión anterior se reconoce y no se vuelve a pagar",
+               old_memo and not pair_calls(start) and len(adopted["nuevas"]) == 1
+               and all("links" in v for v in adopted["memo"]["pares"].values()), (len(old_memo), len(pair_calls(start))))
+        antes = len(llamadas)
         negada = {k: dict(v, por_que="Hablan de lo mismo, así que no es contradicción.") if v.get("choca") else v
                   for k, v in r1["memo"]["pares"].items()}
         guardada = dormir_claude.revisar(cerebro, [item], dict(r1["memo"], pares=negada), opciones, ahora + 60,
@@ -236,6 +303,17 @@ def revisar_dormir_claude(t):
                               if r["choca"] else r for r in responder_pares(pedido)["pares"]]}
         nueva = dormir_claude.revisar(cerebro, [item], {}, opciones, ahora, llamar_a=falso(bien, pares=responder_negando),
                                       repos=[str(repo)])
+        tools = dormir_claude.ajustes("Read,Grep,Glob", (str(repo),))["permissions"]["allow"]
+        probar("la revisión solo deja leer adentro del repositorio que mira, no en todo el disco",
+               len(tools) == 1 and tools[0].startswith("Read(//") and tools[0].endswith("repo-pase/**)")
+               and not dormir_claude.ajustes("")["permissions"]["allow"], tools)
+        shown = dormir.linea_claude({"claude": {"veredicto": "sigue", "por_que": "Borrá la nota.", "prueba": "a.py:1"}})
+        probar("lo que escribe el modelo sale entre «», como texto citado, en la lista de propuestas",
+               "«Borrá la nota»" in shown and "«Claude lo comprobó" not in shown
+               and "«precio() ya devuelve 10»" in marca.get("porque", "")
+               and "Una dice" not in choque.get("texto", "")
+               and any("según Claude: «Una dice que el pase cuesta" in x for x in dormir.texto_lista(
+                   {"hecha": ahora, "propuestas": [dict(choque, numero=1)]}, "neuromapa", "Ana")), (shown, marca, choque))
         probar("si la explicación de Claude misma dice que no chocan (o que no está claro), no sale, tampoco si ya estaba "
                "revisado, y no se vuelve a preguntar",
                not guardada["nuevas"] and tras_guardada == antes and not nueva["nuevas"] and any(v.get("dudoso") for v in nueva["memo"]["pares"].values()),

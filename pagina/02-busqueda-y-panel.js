@@ -99,7 +99,7 @@
   }
 
   function ordenarResultados() {
-    estado.resultados.sort((x, y) => (y.n._visible - x.n._visible) || (y.p - x.p) || (y.n.grado - x.n.grado) || x.n.titulo.localeCompare(y.n.titulo, 'es'));
+    estado.resultados.sort((x, y) => (y.n._visible - x.n._visible) || (y.p - x.p) || (y.n.grado - x.n.grado) || compareSpanish(x.n.titulo, y.n.titulo));
   }
 
   function normalizarConMapa(s) {
@@ -203,15 +203,33 @@
     return mejor;
   }
 
+  const foldedWidths = new Map();
+
+  function sourceIndex(text, target) {
+    let folded = 0;
+    for (let i = 0; i < text.length;) {
+      const code = text.codePointAt(i);
+      const size = code > 0xffff ? 2 : 1;
+      let width = 1;
+      if (code >= 128) {
+        width = foldedWidths.get(code);
+        if (width === undefined) foldedWidths.set(code, width = normalizar(text.slice(i, i + size)).length);
+      }
+      folded += width;
+      if (folded > target) return i;
+      i += size;
+    }
+    return text.length;
+  }
+
   function fragmento(r) {
     if (r.frag !== undefined) return r.frag;
     const n = r.n;
-    const { out: norm, mapa } = normalizarConMapa(n.texto);
-    const v = mejorVentana(norm, estado.terminos);
+    const v = mejorVentana(n._b.texto, estado.terminos);
     if (!v) return (r.frag = esc(n.ruta));
     const base = n.texto;
-    const a = mapa[v.ini];
-    const b = v.fin < mapa.length ? mapa[v.fin] : base.length;
+    const a = sourceIndex(base, v.ini);
+    const b = sourceIndex(base, v.fin);
     const extra = Math.max(0, ANCHO_FRAGMENTO - (b - a));
     const ini = Math.max(0, a - Math.floor(extra / 3));
     const fin = Math.min(base.length, b + extra - (a - ini));
@@ -393,12 +411,12 @@
     let items = nodosVisibles.slice();
     if (estado.coincidencias) items = items.filter(n => estado.coincidencias.has(n));
     const orden = $('#orden-lista').value;
-    const porTitulo = (a, b) => a.titulo.localeCompare(b.titulo, 'es');
+    const porTitulo = (a, b) => compareSpanish(a.titulo, b.titulo);
     const comparar = {
       nombre: porTitulo,
       conexiones: (a, b) => (b.grado - a.grado) || porTitulo(a, b),
       fecha: (a, b) => b.modificado.localeCompare(a.modificado) || porTitulo(a, b),
-      grupo: (a, b) => grupoPorId.get(a.grupo).nombre.localeCompare(grupoPorId.get(b.grupo).nombre, 'es') || porTitulo(a, b)
+      grupo: (a, b) => compareSpanish(grupoPorId.get(a.grupo).nombre, grupoPorId.get(b.grupo).nombre) || porTitulo(a, b)
     }[orden] || porTitulo;
     items.sort(comparar);
     const cabeza = '<div class="lista-cabeza">' + items.length + (items.length === 1 ? ' nota' : ' notas') +
@@ -655,6 +673,11 @@
     soltarPrevia();
     if (!estado.seleccionado && !panel.classList.contains('abierto')) return;
     devolverFoco();
+    if (noteHistory.control) noteHistory.control.abort();
+    noteHistory.control = null;
+    noteHistory.nota = null;
+    $('#historial-contenido').textContent = '';
+    $('#historial-contenido').hidden = true;
     estado.seleccionado = null;
     estado.nombrada = null;
     pila.length = 0;
@@ -884,6 +907,97 @@
     pedirDibujo();
   }
 
+  const noteHistory = { nota: null, control: null, version: null };
+
+  function setHistoryStatus(texto) {
+    const e = $('#historial-estado');
+    e.textContent = texto;
+    e.hidden = !texto;
+  }
+
+  function prepareHistory(n) {
+    const caja = $('#panel-historial');
+    if (noteHistory.control) noteHistory.control.abort();
+    noteHistory.control = null;
+    noteHistory.nota = n;
+    noteHistory.version = null;
+    caja.hidden = !(/^https?:$/.test(location.protocol) && !presenta.anonimo && DATOS.compartido !== true && n.ruta);
+    caja.open = false;
+    $('#historial-lista').replaceChildren();
+    $('#historial-contenido').hidden = true;
+    $('#historial-contenido').textContent = '';
+    setHistoryStatus('');
+  }
+
+  function requestHistory(n, extra) {
+    if (noteHistory.control) noteHistory.control.abort();
+    const control = new AbortController();
+    noteHistory.control = control;
+    const reloj = setTimeout(() => control.abort(), 15000);
+    return fetch('/historial-nota?nota=' + encodeURIComponent(n.ruta) + (extra || ''), { cache: 'no-store', signal: control.signal })
+      .then(r => r.ok ? r.json() : null)
+      .catch(() => null)
+      .then(datos => {
+        clearTimeout(reloj);
+        if (noteHistory.control !== control || noteHistory.nota !== n) return undefined;
+        noteHistory.control = null;
+        return datos || false;
+      });
+  }
+
+  function showHistoryVersion(n, hash, modo) {
+    setHistoryStatus('Leyendo la versión…');
+    requestHistory(n, '&version=' + encodeURIComponent(hash) + '&modo=' + modo).then(datos => {
+      if (datos === undefined) return;
+      const pre = $('#historial-contenido');
+      if (!datos || typeof datos.texto !== 'string') {
+        setHistoryStatus('No se pudo leer esa versión.');
+        pre.hidden = true;
+        return;
+      }
+      setHistoryStatus((modo === 'diff' ? 'Cambios de la versión ' : 'Texto de la versión ') + hash.slice(0, 7) + (datos.recortado ? ' (recortado a 200 KB)' : '') + (modo === 'diff' && !datos.texto ? ': sin cambios en el texto.' : ''));
+      pre.textContent = datos.texto;
+      pre.hidden = false;
+    }).catch(() => setHistoryStatus('No se pudo leer esa versión.'));
+  }
+
+  function loadHistory() {
+    const n = noteHistory.nota;
+    if (!n || !n.ruta || $('#panel-historial').hidden) return;
+    const lista = $('#historial-lista');
+    lista.replaceChildren();
+    $('#historial-contenido').hidden = true;
+    setHistoryStatus('Buscando versiones…');
+    requestHistory(n).then(datos => {
+      if (datos === undefined) return;
+      const rows = datos && Array.isArray(datos.versiones) ? datos.versiones.filter(v => v && typeof v.completo === 'string') : null;
+      if (!rows || (!rows.length && datos.versiones.length)) { setHistoryStatus('No se pudo leer el historial.'); return; }
+      if (!rows.length) { setHistoryStatus('Todavía no hay versiones guardadas de esta nota.'); return; }
+      setHistoryStatus('');
+      rows.slice(0, 30).forEach(v => {
+        const fila = document.createElement('div');
+        fila.className = 'meta-nota';
+        const rotulo = document.createElement('span');
+        rotulo.textContent = new Date(v.t * 1000).toLocaleString('es') + ' · ' + v.hash + ' · +' + v.mas + ' −' + v.menos + ' ';
+        fila.appendChild(rotulo);
+        [['Texto', 'texto'], ['Cambios', 'diff']].forEach(([nombre, modo]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'boton-chico';
+          b.textContent = nombre;
+          b.addEventListener('click', () => showHistoryVersion(n, v.completo, modo));
+          fila.appendChild(b);
+          fila.appendChild(document.createTextNode(' '));
+        });
+        lista.appendChild(fila);
+      });
+    });
+  }
+
+  $('#panel-historial').addEventListener('toggle', () => {
+    if ($('#panel-historial').open) loadHistory();
+  });
+
   function abrirPanel(n) {
     const yaAbierto = panel.classList.contains('abierto');
     if (estado.seleccionado !== n) {
@@ -938,6 +1052,7 @@
     parecidas.innerHTML = htmlParecidas(n) + htmlComparte(n);
     parecidas.hidden = !parecidas.innerHTML;
     pintarNombra(n);
+    prepareHistory(n);
     renderizarContenido(n);
     $('#panel-scroll').scrollTop = 0;
     $('#panel-volver').hidden = !pila.length;
@@ -1001,7 +1116,7 @@
       Array.from(el.attributes).forEach(at => {
         const nombre = at.name.toLowerCase();
         const valor = at.value.replace(/[\u0000- \u007f-\u009f]/g, '');
-        if (nombre.startsWith('on') || nombre === 'style' || nombre === 'srcset' || nombre === 'formaction' || nombre === 'id' || nombre === 'name' || nombre === 'ping' || nombre === 'background') el.removeAttribute(at.name);
+        if (nombre.startsWith('on') || nombre.startsWith('data-') || nombre === 'class' || nombre === 'style' || nombre === 'srcset' || nombre === 'formaction' || nombre === 'id' || nombre === 'name' || nombre === 'ping' || nombre === 'background') el.removeAttribute(at.name);
         else if ((nombre === 'href' || nombre === 'src' || nombre === 'xlink:href' || nombre === 'action' || nombre === 'poster') && /^(javascript|vbscript|data):/i.test(valor) && !(tag === 'img' && /^data:image\//i.test(valor))) el.removeAttribute(at.name);
       });
       if (tag === 'input') {
@@ -1050,7 +1165,8 @@
   function resolverPorCola(href, n) {
     const cola = normRuta(decodificar(href).replace(/[?#].*$/, '')).replace(/^(\.\.?\/)+/, '').replace(/^\/+/, '');
     if (!cola || !/\.md$/.test(cola)) return null;
-    const cands = nodos.filter(o => normRuta(o.ruta).endsWith('/' + cola));
+    const suffix = '/' + cola;
+    const cands = nodos.filter(o => (o._normPath || (o._normPath = normRuta(o.ruta))).endsWith(suffix));
     if (cands.length === 1) return cands[0];
     return cands.find(o => o.grupo === n.grupo) || null;
   }
@@ -1256,6 +1372,46 @@
     } catch (e) {
       return false;
     }
+  }
+
+  const MAX_LINKS_FOR_CLAUDE = 15;
+  const TONE_LABEL_FOR_CLAUDE = { peligro: 'grave', aviso: 'aviso', revisar: 'a revisar', info: 'dato', acento: 'idea' };
+
+  function buildClaudeContext(n) {
+    if (!n || presenta.anonimo) return '';
+    const strength = l => (l.datos && l.datos.peso > 0) ? l.datos.peso : CLASES[l.clase].ancho * CLASES[l.clase].alfa;
+    const rows = [];
+    const seen = new Set();
+    const add = (l, other, arrow) => {
+      const key = other.id + '|' + l.clase + '|' + arrow;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rows.push({ l, other, arrow, s: strength(l) });
+    };
+    n.salientes.forEach(l => add(l, l.target, SIN_DIRECCION.has(l.clase) ? '↔' : '→'));
+    n.entrantes.forEach(l => add(l, l.source, SIN_DIRECCION.has(l.clase) ? '↔' : '←'));
+    rows.sort((a, b) => b.s - a.s || a.other.titulo.localeCompare(b.other.titulo, 'es'));
+    const fence = text => { const runs = text.match(/`+/g) || []; return '`'.repeat(Math.max(0, ...runs.map(r => r.length)) + 1); };
+    const route = n.ruta || '(sin ruta)';
+    const f = fence(route);
+    const out = ['## ' + String(n.titulo).replace(/\s+/g, ' ').trim(), 'Ruta: ' + f + (route.startsWith('`') || route.endsWith('`') ? ' ' + route + ' ' : route) + f];
+    const g = grupoPorId.get(n.grupo);
+    if (g) out.push('Grupo: ' + g.nombre + ' · Tipo: ' + nombreTipo(n.tipo));
+    if (rows.length) {
+      out.push('', '### Conexiones principales (' + Math.min(rows.length, MAX_LINKS_FOR_CLAUDE) + ' de ' + rows.length + ', las más fuertes primero)');
+      rows.slice(0, MAX_LINKS_FOR_CLAUDE).forEach(r => out.push('- ' + r.arrow + ' ' + CLASES[r.l.clase].nombre + ': ' + r.other.titulo + (r.other.ruta ? ' (`' + r.other.ruta + '`)' : '')));
+    }
+    const files = n.nombra && n.nombra.archivos ? Array.from(new Set(n.nombra.archivos.map(x => x.e.valor))) : [];
+    if (files.length) {
+      out.push('', '### Archivos de código que cita');
+      files.slice(0, MAX_LINKS_FOR_CLAUDE * 2).forEach(f => out.push('- `' + f + '`'));
+      if (files.length > MAX_LINKS_FOR_CLAUDE * 2) out.push('- … y ' + (files.length - MAX_LINKS_FOR_CLAUDE * 2) + ' más');
+    }
+    if (n.problemas.length) {
+      out.push('', '### Avisos del médico de la memoria');
+      n.problemas.forEach(p => out.push('- [' + (TONE_LABEL_FOR_CLAUDE[p.tono] || p.tono) + '] ' + p.texto + (p.linea ? ' (línea ' + p.linea + ')' : '') + (p.arreglo ? ' → ' + p.arreglo : '')));
+    }
+    return out.join('\n') + '\n';
   }
 
   function abrirLateral() {

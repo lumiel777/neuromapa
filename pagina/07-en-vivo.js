@@ -769,6 +769,27 @@
       if (ev.t) archivosT = Math.max(archivosT, ev.t);
     }
 
+    const stalePanels = { programming: false, chats: false, river: false };
+    let panelsFrame = 0;
+    function paintStalePanels() {
+      panelsFrame = 0;
+      if (document.hidden) return;
+      const { programming, chats: chatsStale, river } = stalePanels;
+      stalePanels.programming = stalePanels.chats = stalePanels.river = false;
+      if (programming) pintarProgramando();
+      if (chatsStale) pintarChats();
+      if (river) pintarRio();
+    }
+    function repaintLater(panelName) {
+      stalePanels[panelName] = true;
+      if (!panelsFrame && !document.hidden) panelsFrame = requestAnimationFrame(paintStalePanels);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      if (memorias.size) recalcularCabeza();
+      paintStalePanels();
+    });
+
     function pintarProgramando() {
       const limite = Date.now() / 1000 - 1800;
       const lista = [...archivos.values()].filter(a => a.t >= limite).sort((a, b) => b.t - a.t).slice(0, 5);
@@ -798,7 +819,7 @@
       });
       cajaProg.append(titulo, ul);
     }
-    setInterval(pintarProgramando, 30000);
+    setInterval(() => repaintLater('programming'), 30000);
 
     const UNIR = String.fromCharCode(0x2060);
     const ESPACIO_FIJO = String.fromCharCode(0xa0);
@@ -814,6 +835,15 @@
       return partes.join(' · ') + '.';
     }
 
+    let usageRepaintTimer = 0;
+    function repaintUsageLater() {
+      if (usageRepaintTimer) return;
+      usageRepaintTimer = setTimeout(() => {
+        usageRepaintTimer = 0;
+        pintarUso();
+      }, 1500);
+    }
+
     let usoPendiente = 0;
     function refrescarUso() {
       if (!vivo.calor) return;
@@ -824,10 +854,12 @@
     function pintarUso() {
       if (!vivo.calor) { cajaUso.hidden = true; return; }
       cajaUso.hidden = false;
+      const oldList = cajaUso.querySelector('ul');
+      const oldScroll = oldList ? oldList.scrollTop : 0;
       cajaUso.textContent = '';
       if (!vivo.uso) { cajaUso.textContent = 'Cargando el uso…'; return; }
       const usadas = nodos.filter(n => n._usos > 0).length;
-      const sinUso = nodos.filter(n => !n._usos).sort((a, b) => a.titulo.localeCompare(b.titulo, 'es'));
+      const sinUso = nodos.filter(n => !n._usos);
       const fijas = sinUso.filter(n => TIPOS_FIJOS.has(n.tipo));
       const nunca = sinUso.filter(n => !TIPOS_FIJOS.has(n.tipo));
       const desde = vivo.uso.desde ? new Date(vivo.uso.desde * 1000).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
@@ -869,22 +901,27 @@
       if (!nunca.length) return;
       const det = document.createElement('details');
       det.open = detallesAbiertos;
-      det.addEventListener('toggle', () => { detallesAbiertos = det.open; });
       const sum = document.createElement('summary');
       sum.textContent = 'Sin uso registrado desde el ' + desde + ' (' + nunca.length + ')' + (horas >= 24 * 14 ? ': candidatas a fusionar' : '');
       const ul = document.createElement('ul');
-      nunca.forEach(n => {
-        const li = document.createElement('li');
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = tituloVisto(n);
-        b.title = publico('texto', n, n.ruta);
-        b.addEventListener('click', () => irA(n.id, true));
-        li.appendChild(b);
-        ul.appendChild(li);
-      });
+      const fillList = () => {
+        if (!det.open || ul.firstChild) return;
+        nunca.sort((a, b) => compareSpanish(a.titulo, b.titulo)).forEach(n => {
+          const li = document.createElement('li');
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = tituloVisto(n);
+          b.title = publico('texto', n, n.ruta);
+          b.addEventListener('click', () => irA(n.id, true));
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+      };
+      det.addEventListener('toggle', () => { detallesAbiertos = det.open; fillList(); });
       det.append(sum, ul);
       cajaUso.appendChild(det);
+      fillList();
+      if (oldScroll) ul.scrollTop = oldScroll;
     }
 
     function aplicarUso() {

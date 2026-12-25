@@ -8,6 +8,9 @@ import registro
 from aprender_comun import HERRAMIENTAS_CHARLA, PREFIJO_CHARLA, lineas_de, registros
 from aprender_memoria import Memoria
 
+LINES_PER_CLOCK_CHECK = 100
+PENDING_GRACE = 0.5
+
 
 def hora_de_charla(sello):
     try:
@@ -104,6 +107,8 @@ def importar_charlas(memoria, carpeta, ahora, segundos=None, casa=None):
         posicion = estado["posiciones"].get(llave, 0)
         if posicion >= largo and llave in estado["posiciones"]:
             continue
+        if limite is not None and leidos and time.perf_counter() > limite:
+            return leidos
         terminado, posicion, cuantos = leer_charla(viejo, archivo, posicion, hasta, limite, estado)
         leidos += cuantos
         estado["posiciones"][llave] = largo if terminado else posicion
@@ -139,8 +144,10 @@ def leer_charla(viejo, archivo, posicion, hasta, limite, estado):
         with open(archivo, "rb") as f:
             f.seek(posicion)
             while True:
-                if limite is not None and leidos and leidos % 2000 == 0 and time.perf_counter() > limite:
-                    return False, f.tell(), leidos
+                if limite is not None and leidos and leidos % LINES_PER_CLOCK_CHECK == 0:
+                    moment = time.perf_counter()
+                    if moment > limite and (not espera or moment > limite + PENDING_GRACE):
+                        return False, f.tell(), leidos
                 crudo = f.readline()
                 if not crudo:
                     return True, f.tell(), leidos

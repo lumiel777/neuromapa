@@ -18,6 +18,13 @@ sh bin/neuromapa abrir --demo
 (`demo/cerebro.html` y `demo/en-vivo/`): nunca tocan los tuyos. El botón «Probar» de la página muestra cómo se ve un
 chat trabajando.
 
+## La demo en inglés
+
+`--demo-en` abre lo mismo con las notas inventadas en inglés, en `demo/en/` (`sh bin/neuromapa abrir --demo-en`,
+`--demo-en --salud`, etc.). Es el mismo Alex con otros dos proyectos: un vivero de plantas (`nursery`, con riego en una
+Raspberry, stock y cobros con Stripe) y `trailbot`, y trae los mismos problemas puestos a propósito. Su página y su
+`en-vivo/` quedan en `demo/en/`. La interfaz de la página sigue en español. Ver `demo/en/LEEME.md`.
+
 ## Qué trae
 
 73 notas en 7 grupos: la memoria del vivero y la de trailbot (como las que guarda Claude Code), los `CLAUDE.md`, los

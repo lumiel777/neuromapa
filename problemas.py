@@ -150,8 +150,9 @@ def refrescar(carpeta, programa, ahora=None):
 
 
 def lanzar_de_fondo(argumentos):
+    import configuracion
     import procesos
-    procesos.lanzar_de_fondo(argumentos)
+    procesos.lanzar_de_fondo(argumentos, env=configuracion.entorno())
 
 
 def memoria_del_chat(cwd, casa):

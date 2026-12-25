@@ -1,8 +1,8 @@
 {
   "name": "neuromapa",
   "displayName": "Neuromapa",
-  "version": "0.1.13",
-  "description": "La memoria de Claude Code como un cerebro 3D en vivo, con un médico que avisa los datos viejos y un buscador que le da a Claude lo que ya sabe.",
+  "version": "0.1.14",
+  "description": "Claude Code memory as a live 3D brain: a doctor that flags stale notes and a search that hands Claude what it already knows.",
   "author": {
     "name": "Cristofer Bonifacio"
   },
@@ -13,19 +13,23 @@
     "claude-md",
     "visualización",
     "hooks",
-    "médico"
+    "médico",
+    "knowledge-graph",
+    "claude-code",
+    "mcp",
+    "obsidian"
   ],
   "userConfig": {
     "servir_contexto": {
       "type": "boolean",
-      "title": "Contexto automático en cada pedido",
-      "description": "Si está prendido, antes de cada pedido de verdad Neuromapa busca el tema en tus notas y le pasa a Claude qué leer primero y los datos viejos, al editar un archivo de código le recuerda la nota que se suele leer con él, y le recuerda pasar a la memoria lo decidido cuando la charla se compacta o cuando cambió varios archivos sin anotar nada. Viene apagado. Aun apagado, una vez por chat le avisa a Claude los problemas nuevos de tus notas (rutas o enlaces rotos, memorias sin índice y posibles duplicados).",
+      "title": "Automatic context on every request",
+      "description": "When on, before each real request Neuromapa looks the topic up in your notes and tells Claude what to read first and which facts are stale; when Claude edits a code file it reminds it of the note usually read with it; and it reminds Claude to save decisions to memory after the conversation is compacted or after several files changed with nothing noted. Off by default. Even when off, once per chat it tells Claude about new problems in your notes (broken paths or links, memories missing from the index, likely duplicates).",
       "default": false
     },
     "carpeta_datos": {
       "type": "directory",
-      "title": "Carpeta de datos",
-      "description": "Dónde guarda Neuromapa su config.json, el registro en vivo y la página. Vacío: la carpeta propia del plugin, que se borra al desinstalarlo."
+      "title": "Data folder",
+      "description": "Where Neuromapa keeps its config.json, the live log and the page. Empty: the plugin's own folder, which is deleted when the plugin is uninstalled."
     }
   },
   "homepage": "https://github.com/lumiel777/neuromapa",

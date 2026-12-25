@@ -180,6 +180,25 @@ def callado(paso):
             return paso()
 
 
+def load_before(deadline, load):
+    import threading
+    import time
+    outcome = {}
+
+    def work():
+        try:
+            outcome["value"] = load()
+        except BaseException as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(max(0.0, deadline - time.monotonic()))
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value"), not thread.is_alive()
+
+
 def contexto(evento, pasos, separador="\n"):
     partes = []
     for paso in pasos:

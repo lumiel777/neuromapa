@@ -1,9 +1,11 @@
 import bisect
 import collections
+import contextlib
 import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import time
@@ -27,7 +29,13 @@ RE_REGLA = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})[ \t]*$")
 RE_PARTE = re.compile(r"-historia-(\d+)$", re.I)
 RE_TOMO = re.compile(r"-parte-(\d+)$", re.I)
 RE_TITULO_DE_TOMO = re.compile(r",? parte \d+$", re.I)
-RE_ENLACE = re.compile(r"\[[^\]\n]*\]\(\s*<?(?:\./)?([^)>#\s]+\.md)[)#>\s]", re.I)
+LINK_LABEL = r"\[[^\[\]\n]*\]"
+BARE_CHAR = r"(?:[^)<>#\s\]]|\](?!\())"
+LINK_TARGET = rf"((?:(?<=<)|(?<=<\./))(?:[^<>#\n\]]|\](?!\())+?\.md(?=[#>])|{BARE_CHAR}+\.md(?=[)#>\s]))"
+LINK_TAIL = r"(?:[^)\n\]]|\](?!\())*"
+RE_ENLACE = re.compile(rf"{LINK_LABEL}\(\s*<?(?:\./)?{LINK_TARGET}[)#>\s]", re.I)
+RE_WHOLE_LINK = re.compile(rf"{LINK_LABEL}\(\s*<?(?:\./)?{LINK_TARGET}{LINK_TAIL}\)", re.I)
+RE_MARKDOWN_LINK = re.compile(r"\[([^\[\]]*)\]\((?:<[^<>\n]*>|(?:[^)\]]|\](?!\())*)\)")
 RE_MARCA_ARCHIVO = re.compile(r"\((?:archivo|archive|archived)\)", re.I)
 RE_RENGLON_DE_UNA = re.compile(r"^([ \t]*[-*+][ \t]+)\[([^\]\n]+)\]\(\s*(<[^>\n]+>|[^)\s]+)\s*\)[ \t]*(?:[—–-]+[ \t]*)?(.*)$")
 RE_TITULO_DE_HISTORIA = re.compile(r"[,:]?\s*(?:historia|history)\s+\d+\s*\((?:archivo|archive|archived)\)\s*$", re.I)
@@ -45,6 +53,29 @@ TOPE_AFUERA = 12
 TOPE_EJEMPLOS = 3
 RE_FECHA_ISO = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 RE_FECHA_CORTA = re.compile(r"(?<![\d/.,])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\d/])")
+RE_PENDING = re.compile(r"\b(?:pendientes?|faltan?|esper(?:a|an|ando)|retomar|en curso|pending|waiting|in progress|"
+                        r"untested|not tested|sin (?:probar|publicar|aplicar|verificar|subir|arreglar|instalar|mezclar)|"
+                        r"por (?:hacer|probar|publicar))\b|\[ \]|\bto-do:|(?-i:\bTODO(?=\s*[:\]\)])|^\s*(?:[-*+#>]+\s*)?TODO\b)",
+                        re.I)
+RE_MORE_PENDING = re.compile(r"\b(?:sin (?:compilar|commitear)|no probad[oa]s?|(?:todav[ií]a|a[uú]n) no|a medias|"
+                             r"por (?:confirmar|instalar|compilar|commitear|mirar|probar|publicar|verificar|revisar|subir|aplicar|"
+                             r"arreglar)|quedan? por|restan?|quedan? pruebas|nunca se prob[oó]|no est[aá] compilad[oa]s?|"
+                             r"no lo compil[eé]|needs testing|no se prob[oó]|no lo prob[eé]|"
+                             r"(?:salvo|excepto|resta|restan|falta|faltan)\s+(?:\S+\s+){0,3}?"
+                             r"(?:probar|prueba|publicar|confirmar|revisar|subir|instalar)(?:l[oa]s?)?|"
+                             r"quedan? (?:probar|publicar|verificar|revisar|subir|aplicar|arreglar)(?:l[oa]s?)?)\b", re.I)
+RE_SETTLED = re.compile(r"\bno\s+(?:(?:hace|hacen)\s+falta|faltan?\s+nada|(?:queda|quedan|hay)\s+(?:nada\s+|ning[uú]na?\s+)?"
+                        r"(?:pendientes?|por hacer))\b|\bya\s+no\s+faltan?\b|\b(?:sin|nada|ning[uú]n|cero)\s+"
+                        r"(?:pendientes?|por hacer)\b|\b(?:tiempos?|listas?|salas?)\s+de\s+espera\b|"
+                        r"\b(?:nothing|none)\s+(?:is\s+)?pending\b|\bno\s+longer\s+pending\b", re.I)
+RE_WAITING_PLACE = re.compile(r"\b(?:tiempos?|listas?|salas?)\s+de\s+espera\b", re.I)
+RE_HEDGE = re.compile(r"\b(?:salvo|excepto|a\s+excepci[oó]n\s+del?|exceptuando|quitando|descontando|menos|fuera\s+del?|"
+                      r"aparte\s+del?|aunque|pero|solo|sólo|sino|casi|sí|si|cuando|una\s+vez|despu[eé]s\s+del?|hay\s+que|meta|"
+                      r"objetivo|no\s+est[aá]|no\s+qued[oó]|lo\s+dem[aá]s|resto|por\s+ahora|de\s+momento|ahora|mucho|todav[ií]a|"
+                      r"a[uú]n|hasta\s+que|except|but|only)\b", re.I)
+CLOSERS = " \t)]}»\"'”’*_`~|"
+RE_SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
+RE_ONLY_CLOSING = re.compile(r"""(?:(?<=falta)\s+nada\b)?[\s.!…)\]}»"'”’*_`~|]*""")
 LARGO_FECHA = 120
 ENTRADAS_MINIMAS = 4
 ENTRADAS_QUE_QUEDAN = 3
@@ -53,6 +84,8 @@ ALIVIO_MINIMO = 0.05
 QUIETA = 600
 VUELTAS = 8
 HISTORIA_LLENA = 0.8
+LOCK_WAIT = 20.0
+LOCK_FILE = os.path.join("en-vivo", "ordenar.lock")
 REGISTRO = "partidas.log"
 ULTIMAS = 10
 RANGO_DE_CORTE = {"regla": 7, "item": 8, "parrafo": 9}
@@ -101,6 +134,33 @@ def fin_de_cabeza(renglones):
     return 0
 
 
+def leaves_open(line, split=False):
+    ends = [m.end() for m in RE_SENTENCE_END.finditer(line)]
+    for match in RE_SETTLED.finditer(line):
+        if RE_WAITING_PLACE.fullmatch(match.group(0)):
+            continue
+        before, after = bisect.bisect_right(ends, match.start()), bisect.bisect_right(ends, match.end())
+        start = ends[before - 1] if before else 0
+        end = ends[after] if after < len(ends) else len(line)
+        if split or not RE_ONLY_CLOSING.fullmatch(line, match.end(), end) or RE_HEDGE.search(line, start, end):
+            return True
+    return False
+
+
+def is_pending(line, split=False):
+    return bool(RE_PENDING.search(RE_SETTLED.sub(" ", line)) or RE_MORE_PENDING.search(line) or leaves_open(line, split))
+
+
+def any_pending(lines):
+    bare = [pelado(x).strip() for x in lines]
+    complete = [not x or bool(RE_TITULO.match(x)) or x.rstrip(CLOSERS).endswith((".", "!", "?", "…")) for x in bare]
+    for k, line in enumerate(lines):
+        continues = not complete[k] and k + 1 < len(bare) and bool(bare[k + 1])
+        if is_pending(line, continues or (k > 0 and not complete[k - 1])):
+            return True
+    return False
+
+
 def piezas_de(renglones):
     piezas = []
     cercos = Cercos()
@@ -130,6 +190,7 @@ def piezas_de(renglones):
     for k, p in enumerate(piezas):
         p["n"] = k + 1
         p["bytes"] = sum(len(r.encode("utf-8")) for r in renglones[p["desde"]:p["hasta"]])
+        p["open"] = any_pending(renglones[p["desde"]:p["hasta"]])
     for k, p in enumerate(piezas):
         if p["clase"] != "titulo":
             continue
@@ -145,7 +206,7 @@ def piezas_de(renglones):
 
 def limpiar(texto):
     texto = sin_wiki(texto)
-    texto = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", texto)
+    texto = RE_MARKDOWN_LINK.sub(r"\1", texto)
     texto = re.sub(r"^(?:#{1,6}|[-*+]|\d{1,3}[.)])[ \t]+", "", texto.strip())
     return re.sub(r"\s+", " ", texto.replace("**", "").replace("`", "")).strip()
 
@@ -196,8 +257,13 @@ def glob_literal(texto):
     return re.sub(r"([\[\]*?])", r"[\1]", texto)
 
 
+def link_target(destination):
+    wrapped = destination.startswith("<") and destination.endswith(">")
+    return f"<{destination}>" if not wrapped and re.search(r"[\s()]", destination) else destination
+
+
 def enlace_a(nombre):
-    return f"[{nombre}](<{nombre}>)" if re.search(r"\s", nombre) else f"[{nombre}]({nombre})"
+    return f"[{nombre}]({link_target(nombre)})"
 
 
 def cabeza_para(cabeza, nombre, descripcion, fin):
@@ -288,7 +354,7 @@ def juntar_historias(texto, familia=None, minimo=2, titulo=""):
         pedazos = []
         for numero, _, m in lista:
             dice = " — ".join(x for x in (lo_que_agrega(m.group(2), nombre), m.group(4).strip()) if x)
-            pedazos.append(f"[{numero}]({m.group(3)})" + (f" {dice}" if dice else ""))
+            pedazos.append(f"[{numero}]({link_target(m.group(3))})" + (f" {dice}" if dice else ""))
         if clave in juntas:
             lugar = juntas[clave]
             nuevo = pelado(renglones[lugar]).rstrip() + "".join(f"; {p}" for p in pedazos)
@@ -314,19 +380,79 @@ def juntar_historias(texto, familia=None, minimo=2, titulo=""):
     return salida, cambios
 
 
+def add_part_link(text, source, destination, number):
+    lines = renglones_de(text)
+    def path_of(link):
+        return posixpath.normpath(urllib.parse.unquote(link.replace("\\", "/"))).lower()
+
+    origin = path_of(source)
+    root = RE_TOMO.sub("", origin[:-len(".md")])
+    target = path_of(destination)
+
+    def is_part(name):
+        stem = path_of(name)[:-len(".md")]
+        return bool(RE_TOMO.search(stem)) and RE_TOMO.sub("", stem) == root
+
+    link = link_target(destination)
+    found = {}
+    for i, line in enumerate(lines):
+        names = [path_of(m.group(1)) for m in RE_ENLACE.finditer(line)]
+        if target in names:
+            return None, "el índice ya nombra esa nota"
+        if not names or not (f"{root}.md" in names or any(map(is_part, names))):
+            continue
+        item = RE_ITEM.match(line.lstrip()) or line.lstrip().startswith("|")
+        kind = 0 if item and names[0] == f"{root}.md" else 1 if item and is_part(names[0]) else 2
+        found.setdefault(kind, i)
+    if not found:
+        return None, "el índice no lista la nota: no le agrego nada"
+    kind = min(found)
+    first = last = found[kind]
+    while sigue_abajo(lines, last):
+        last += 1
+    block = "".join(lines[first:last + 1])
+    links = list(RE_WHOLE_LINK.finditer(block))
+    grouped = [m for m in links[1:] if is_part(m.group(1))]
+    if grouped:
+        match = next((m for m in grouped if path_of(m.group(1)) == origin), grouped[-1])
+        stop, added = match.end(), f", [{number}]({link})"
+    else:
+        anchor = next((m for m in links if path_of(m.group(1)) == f"{root}.md"), None) or next(
+            (m for m in links if is_part(m.group(1))), None)
+        if not anchor:
+            return None, "el índice no lista la nota: no le agrego nada"
+        stop = len(block.rstrip())
+        bar = re.search(r"(?<!\\)\|", block[anchor.end():]) if block.lstrip().startswith("|") else None
+        if bar:
+            stop = anchor.end() + bar.start()
+        other = next((m for m in links if anchor.end() <= m.start() < stop and not is_part(m.group(1))
+                      and path_of(m.group(1)) != f"{root}.md"), None)
+        inline = False
+        if other:
+            semicolon = block.rfind(";", anchor.end(), other.start())
+            stop, inline = (semicolon, False) if semicolon >= 0 else (anchor.end(), True)
+        body = block[:stop].rstrip()
+        stop = len(body)
+        label = f"partes de {posixpath.basename(root)}" if kind == 2 else "partes"
+        if inline:
+            added = f" (partes [{number}]({link}))"
+        else:
+            added = f"{' ' if body.endswith(('.', ';')) else '; '}{label} [{number}]({link})"
+    at = first + block.count("\n", 0, stop)
+    lines[first:last + 1] = renglones_de(block[:stop] + added + block[stop:])
+    return "".join(lines), f"en el renglón {at + 1} del índice se suma «{added.strip(' ,;()')})»"
+
+
 def cambio_de_indice(texto, fuente, destino, titulo, gancho, numero, tomo=False):
+    if tomo:
+        return add_part_link(texto, fuente, destino, numero)
     fin = fin_de_renglon(texto)
     base = RE_PARTE.sub("", Path(fuente).stem).lower()
-    raiz = RE_TOMO.sub("", base)
-    juntadas = []
-    if not tomo:
-        texto, juntadas = juntar_historias(texto, base, 1, titulo)
+    texto, juntadas = juntar_historias(texto, base, 1, titulo)
     renglones = renglones_de(texto)
 
     def de_la_familia(enlace):
         tallo = Path(enlace).stem.lower()
-        if tomo:
-            return RE_TOMO.sub("", RE_PARTE.sub("", tallo)) == raiz
         return bool(RE_PARTE.search(tallo)) and RE_PARTE.sub("", tallo) == base
 
     propio = nombrada = None
@@ -337,8 +463,8 @@ def cambio_de_indice(texto, fuente, destino, titulo, gancho, numero, tomo=False)
             return None, "el índice ya nombra esa nota"
         primero = RE_ENLACE.search(renglon)
         hermanas = [n for n in nombres if RE_PARTE.sub("", Path(n).stem) == base and RE_PARTE.search(Path(n).stem)]
-        if not tomo and hermanas and RE_MARCA_ARCHIVO.search(renglon[:primero.start()]):
-            agregado = f"; [{numero or Path(destino).stem}]({destino}) {recortar(gancho, LARGO_GANCHO_CORTO)}"
+        if hermanas and RE_MARCA_ARCHIVO.search(renglon[:primero.start()]):
+            agregado = f"; [{numero or Path(destino).stem}]({link_target(destino)}) {recortar(gancho, LARGO_GANCHO_CORTO)}"
             renglones[i] = pelado(renglon).rstrip() + agregado + (renglon[len(pelado(renglon)):] or fin)
             if juntadas:
                 return "".join(renglones), (f"el renglón {i + 1} del índice pasa a juntar las historias de la nota: "
@@ -355,7 +481,7 @@ def cambio_de_indice(texto, fuente, destino, titulo, gancho, numero, tomo=False)
     while propio + 1 < len(renglones) and any(
             de_la_familia(m.group(1)) for m in RE_ENLACE.finditer(renglones[propio + 1])):
         propio += 1
-    nuevo = f"{viñeta}[{titulo}]({destino}) — {recortar(gancho, LARGO_GANCHO)}"
+    nuevo = f"{viñeta}[{titulo}]({link_target(destino)}) — {recortar(gancho, LARGO_GANCHO)}"
     if not renglones[propio].endswith("\n"):
         renglones[propio] += fin
     renglones.insert(propio + 1, nuevo + fin)
@@ -550,8 +676,10 @@ def indice_para(plan):
         return crudo, (BOM if bom else b"") + nuevo.encode("utf-8"), (
             f'el renglón de {plan["destino"].name} en el índice pasa a decir «{plan["gancho"]}»')
     gancho = plan["gancho"] or RE_YA_DICE_ARCHIVO.sub("", plan["descripcion"], count=1).strip()
-    nuevo, dicho = cambio_de_indice(texto, plan["ruta"].name, plan["destino"].name, plan["titulo"], gancho,
-                                    plan["numero"], plan.get("tomo", False))
+    tomo = plan.get("tomo", False)
+    source, destination = (ruta_relativa(x, Path(plan["indice"]).parent) if tomo else x.name
+                           for x in (plan["ruta"], plan["destino"]))
+    nuevo, dicho = cambio_de_indice(texto, source, destination, plan["titulo"], gancho, plan["numero"], tomo)
     if nuevo is None:
         return None, None, dicho
     return crudo, (BOM if bom else b"") + nuevo.encode("utf-8"), dicho
@@ -571,32 +699,76 @@ def respaldar(datos, rutas, ahora=None, que="partir"):
     return carpeta
 
 
+@contextlib.contextmanager
+def writer_lock(datos):
+    import permisos
+    path = Path(datos) / LOCK_FILE
+    permisos.crear(path.parent)
+    lock = archivos.tomar_candado(str(path), LOCK_WAIT)
+    if lock is None and archivos.hay_candados():
+        raise RuntimeError("otro proceso de Neuromapa está escribiendo en la memoria")
+    try:
+        yield
+    finally:
+        archivos.soltar_candado(lock)
+
+
+def unchanged(path, before):
+    current = Path(path).read_bytes() if Path(path).is_file() else None
+    if current != before:
+        raise RuntimeError(f"{Path(path).name} cambió mientras se hacía el cambio")
+
+
+def undo(written):
+    for path, before, after in reversed(written):
+        try:
+            if not Path(path).is_file() or Path(path).read_bytes() != after:
+                return f"{Path(path).name} lo cambió otro mientras tanto, así que no lo piso ni deshago lo anterior"
+            if before is None:
+                os.remove(str(path))
+            else:
+                escribir_atomico(path, before)
+        except OSError as error:
+            return f"no pude deshacer {Path(path).name} ({error.strerror or error}), así que quedó cambiado"
+    return ""
+
+
 def aplicar(plan, datos, ahora=None):
+    try:
+        with writer_lock(datos):
+            return apply_locked(plan, datos, ahora)
+    except (OSError, RuntimeError) as error:
+        return None, "", f"{error}: no toco nada."
+
+
+def apply_locked(plan, datos, ahora):
     crudo_indice, bytes_indice, dicho_indice = indice_para(plan)
     viejos = [plan["ruta"]] + ([plan["destino"]] if plan["existe"] else []) + ([plan["indice"]] if bytes_indice else [])
-    carpeta = respaldar(datos, viejos, ahora)
+    try:
+        carpeta = respaldar(datos, viejos, ahora)
+    except OSError as error:
+        return None, dicho_indice, f"no pude hacer la copia de respaldo ({error.strerror or error}): no toco nada."
     escritos = []
     try:
         ahora_destino = Path(plan["destino"]).read_bytes() if Path(plan["destino"]).is_file() else None
         if Path(plan["ruta"]).read_bytes() != plan["antes_fuente"] or ahora_destino != plan["antes_destino"]:
             raise RuntimeError("una de las dos notas cambió mientras se hacía el cambio")
         escribir_atomico(plan["destino"], plan["bytes_destino"])
-        escritos.append((plan["destino"], plan["antes_destino"]))
+        escritos.append((plan["destino"], plan["antes_destino"], plan["bytes_destino"]))
+        unchanged(plan["ruta"], plan["antes_fuente"])
         escribir_atomico(plan["ruta"], plan["bytes_fuente"])
-        escritos.append((plan["ruta"], plan["antes_fuente"]))
+        escritos.append((plan["ruta"], plan["antes_fuente"], plan["bytes_fuente"]))
         if bytes_indice:
             if Path(plan["indice"]).read_bytes() != crudo_indice:
                 raise RuntimeError("el índice cambió mientras se hacía el cambio")
             escribir_atomico(plan["indice"], bytes_indice)
-            escritos.append((plan["indice"], crudo_indice))
+            escritos.append((plan["indice"], crudo_indice, bytes_indice))
     except BaseException as error:
-        for ruta, antes in reversed(escritos):
-            if antes is None:
-                os.remove(str(ruta))
-            else:
-                escribir_atomico(ruta, antes)
+        stopped = undo(escritos)
         if not isinstance(error, Exception):
             raise
+        if stopped:
+            return None, dicho_indice, f"{error}: {stopped}; la copia de antes está en {carpeta}."
         return None, dicho_indice, f"{error}: dejé todo como estaba."
     return carpeta, dicho_indice, None
 
@@ -1014,6 +1186,14 @@ def planear_nombre(contexto, nuevo, datos):
 
 
 def aplicar_nombre(plan, datos, ahora=None):
+    try:
+        with writer_lock(datos):
+            return rename_locked(plan, datos, ahora)
+    except (OSError, RuntimeError) as error:
+        return None, f"{error}: no toco nada."
+
+
+def rename_locked(plan, datos, ahora):
     todos = plan["cambios"] + plan["datos"]
     carpeta = respaldar(datos, [c["ruta"] for c in todos], ahora, "renombrar")
     escritos = []
@@ -1029,14 +1209,27 @@ def aplicar_nombre(plan, datos, ahora=None):
         creada = True
         for c in todos:
             if not c.get("propio") and c["despues"] != c["antes"]:
+                if Path(c["ruta"]).name == "hechos.json":
+                    archivos.backup_state_file(c["ruta"], force=True)
+                unchanged(c["ruta"], c["antes"])
                 escribir_atomico(c["ruta"], c["despues"])
-                escritos.append((c["ruta"], c["antes"]))
+                escritos.append((c["ruta"], c["antes"], c["despues"]))
+        unchanged(plan["ruta"], propio["antes"])
         os.remove(str(plan["ruta"]))
     except BaseException as error:
-        for ruta, antes in reversed(escritos):
-            escribir_atomico(ruta, antes)
+        stopped = undo(escritos)
+        if stopped:
+            if not isinstance(error, Exception):
+                raise
+            if creada and plan["nueva"].exists() and plan["ruta"].exists():
+                stopped += f'; ahora hay dos notas, {plan["ruta"].name} y {plan["nueva"].name}'
+            return None, f"{error}: {stopped}; la copia de antes está en {carpeta}."
         if creada:
-            os.remove(str(plan["nueva"]))
+            try:
+                os.remove(str(plan["nueva"]))
+            except OSError as failure:
+                return None, (f'{error}: no pude borrar {plan["nueva"].name} ({failure.strerror or failure}); la copia de '
+                              f"antes está en {carpeta}.")
         if not isinstance(error, Exception):
             raise
         return None, f"{error}: dejé todo como estaba."
@@ -1156,7 +1349,9 @@ def entradas_de(piezas, hoy):
             hasta = p["n"]
         else:
             continue
+        above = any(piezas[i]["nivel"] > 1 and is_pending(piezas[i]["titulo"]) for _, i in pila if i != k)
         grupos.setdefault(llave, []).append({"desde": p["n"], "hasta": hasta, "fecha": fecha_de(limpiar(p["titulo"]), hoy),
+                                             "open": above or any(q.get("open") for q in piezas[k:hasta]),
                                              "bytes": sum(q["bytes"] for q in piezas[k:hasta])})
     return list(grupos.values())
 
@@ -1179,23 +1374,35 @@ def corridas_con_fecha(unidades):
             yield (list(reversed(tramo)) if bajan >= suben else tramo)
 
 
-def elegir_viejas(piezas, total, objetivo, hoy, dias_frescos, tope=None):
+def elegir_viejas(piezas, total, objetivo, hoy, dias_frescos, tope=None, enough=None):
     limite = None if dias_frescos is None else hoy - datetime.timedelta(days=dias_frescos)
-    mejor = None
+    mejor = best_rank = None
     for unidades in entradas_de(piezas, hoy):
         for de_vieja_a_nueva in corridas_con_fecha(unidades):
-            elegidas = []
-            peso = 0
+            runs = [[]]
             for u in de_vieja_a_nueva[:len(de_vieja_a_nueva) - ENTRADAS_QUE_QUEDAN]:
-                if (limite and u["fecha"] >= limite) or total - peso <= objetivo or (
-                        tope and elegidas and peso + u["bytes"] > tope):
-                    break
-                elegidas.append(u)
-                peso += u["bytes"]
-            if elegidas and (mejor is None or peso > mejor["bytes"]):
-                mejor = {"desde": min(u["desde"] for u in elegidas), "hasta": max(u["hasta"] for u in elegidas),
-                         "bytes": peso, "entradas": len(elegidas), "primera": min(u["fecha"] for u in elegidas),
-                         "ultima": max(u["fecha"] for u in elegidas), "dias": dias_frescos}
+                if u["open"]:
+                    runs.append([])
+                else:
+                    runs[-1].append(u)
+            for run in runs:
+                elegidas = []
+                peso = 0
+                for u in run:
+                    if (limite and u["fecha"] >= limite) or total - peso <= objetivo or (
+                            tope and elegidas and peso + u["bytes"] > tope):
+                        break
+                    elegidas.append(u)
+                    peso += u["bytes"]
+                if not elegidas:
+                    continue
+                oldest = min(u["fecha"] for u in elegidas)
+                rank = (1, -oldest.toordinal()) if enough is not None and total - peso <= enough else (0, peso)
+                if mejor is None or rank > best_rank:
+                    best_rank = rank
+                    mejor = {"desde": min(u["desde"] for u in elegidas), "hasta": max(u["hasta"] for u in elegidas),
+                             "bytes": peso, "entradas": len(elegidas), "primera": min(u["fecha"] for u in elegidas),
+                             "ultima": max(u["fecha"] for u in elegidas), "dias": dias_frescos}
     return mejor
 
 
@@ -1210,6 +1417,8 @@ def cortes_de(renglones, piezas, entre_renglones=False):
         cercos.paso(crudo)
         if not dentro and (en_blanco or entre_renglones) and crudo.strip() and not crudo[0].isspace():
             rangos.setdefault(i, RANGO_DE_CORTE["parrafo"])
+        if i and crudo.startswith("|") and pelado(renglones[i - 1]).startswith("|"):
+            rangos.pop(i, None)
         rango = rangos.get(i, 0)
         if titulo_de_arriba and rango > titulo_de_arriba:
             del rangos[i]
@@ -1267,8 +1476,7 @@ def plan_sola(cerebro, nodo, lleno, opciones, hoy):
     objetivo = total * (opciones["hasta"] / 100) / lleno
     techo = total * (opciones["desde"] / 100 - ALIVIO_MINIMO) / lleno
     alivio = ALIVIO_MINIMO * medico.TOKENS_READ * medico.BYTES_POR_TOKEN
-    caminos = [c for c in (elegir_viejas(piezas, total, objetivo, hoy, opciones["dias_frescos"]),
-                           elegir_viejas(piezas, total, objetivo, hoy, None),
+    caminos = [c for c in (elegir_viejas(piezas, total, objetivo, hoy, opciones["dias_frescos"], enough=techo),
                            elegir_corte(renglones, piezas, objetivo, techo, alivio)) if c and c["bytes"] >= alivio]
     eleccion = next((c for c in caminos if total - c["bytes"] <= techo), None) or max(
         caminos, key=lambda c: c["bytes"], default=None)
@@ -1277,10 +1485,10 @@ def plan_sola(cerebro, nodo, lleno, opciones, hoy):
         if largo * 2 > total:
             return None, None, (f"casi todo es un solo renglón de {kb(largo)}, y la nota solo se corta entre renglones: "
                                 "hay que pasar ese renglón a ítems o párrafos a mano")
-        return None, None, "no tiene ni un renglón suelto por donde cortarla (es un solo bloque de código o con sangría)"
+        return None, None, "no tiene ni un renglón suelto por donde cortarla (es un solo bloque de código, una tabla o con sangría)"
     capacidad = HISTORIA_LLENA * medico.TOKENS_READ * medico.BYTES_POR_TOKEN
     if "corte" not in eleccion and eleccion["bytes"] > capacidad:
-        eleccion = elegir_viejas(piezas, total, objetivo, hoy, eleccion["dias"], capacidad) or eleccion
+        eleccion = elegir_viejas(piezas, total, objetivo, hoy, eleccion["dias"], capacidad, techo) or eleccion
     carpeta = cerebro.carpeta_de[nodo["id"]]
     indice = next((Path(n["ruta"]) for n in cerebro.nodos
                    if n["tipo"] == "indice" and cerebro.carpeta_de[n["id"]] == carpeta), None)
@@ -1355,6 +1563,19 @@ def con_descripcion(crudo, descripcion):
     return (BOM if bom else b"") + nuevo.encode("utf-8")
 
 
+def still_full(paths, level):
+    import medico
+    top = medico.TOKENS_READ * medico.BYTES_POR_TOKEN
+    for path in paths:
+        try:
+            raw = Path(path).read_bytes()
+        except OSError:
+            return True
+        if max(len(raw) / top, raw.count(b"\n") / medico.LINEAS_READ) >= level:
+            return True
+    return False
+
+
 def partir_solas(cerebro, datos, opciones, ahora=None, simular=False, recargar=None):
     ahora = time.time() if ahora is None else ahora
     hoy = datetime.date.fromtimestamp(ahora)
@@ -1369,7 +1590,7 @@ def partir_solas(cerebro, datos, opciones, ahora=None, simular=False, recargar=N
             return False
 
     for vuelta in range(VUELTAS if recargar and not simular else 1):
-        partio = False
+        written = []
         vistas = {s["nota"] for s in saltadas}
         for nodo, lleno in casi_llenas(cerebro, opciones["desde"] / 100):
             if nodo["ruta"] in vistas:
@@ -1398,9 +1619,9 @@ def partir_solas(cerebro, datos, opciones, ahora=None, simular=False, recargar=N
                 anotar(datos, hecha)
                 escritas[os.path.normcase(str(plan["ruta"]))] = plan["bytes_fuente"]
                 escritas[os.path.normcase(str(plan["destino"]))] = plan["bytes_destino"]
-                partio = True
+                written += [plan["ruta"], plan["destino"]]
             hechas.append(hecha)
-        if not partio:
+        if not still_full(written, opciones["desde"] / 100):
             break
         cerebro = recargar()
     return hechas, saltadas
@@ -1431,11 +1652,12 @@ def juntar_indices(cerebro, datos, ahora=None, simular=False):
         hecha = dict(base, t=ahora, notas=len(cambios), renglones=sum(c["juntadas"] for c in cambios) - len(cambios),
                      antes=len(crudo), despues=len(despues))
         if not simular:
-            carpeta = respaldar(datos, [ruta], ahora, "juntar-indice")
             try:
-                if ruta.read_bytes() != crudo:
-                    raise RuntimeError("el índice cambió mientras se hacía el cambio")
-                escribir_atomico(ruta, despues)
+                with writer_lock(datos):
+                    carpeta = respaldar(datos, [ruta], ahora, "juntar-indice")
+                    if ruta.read_bytes() != crudo:
+                        raise RuntimeError("el índice cambió mientras se hacía el cambio")
+                    escribir_atomico(ruta, despues)
             except (OSError, RuntimeError) as error:
                 saltadas.append(dict(base, motivo=f"{error}: lo dejé como estaba"))
                 continue

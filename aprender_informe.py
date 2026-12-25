@@ -7,7 +7,7 @@ from registro import numero
 from textos import cantidad, decimal
 
 from aprender_comun import (APOYO, ARCHIVO, ARISTAS_MAPA, CAMPOS_DIA, CODE_SUPPORT, DIAS, FUERZA_MAPA, MOSTRAR, MOSTRAR_DETALLE,
-                            VERSION, VIDA_MEDIA, clave, dia_de, en_vivo, es_nota, es_temporal, prendido)
+                            READABLE_VERSIONS, VIDA_MEDIA, clave, dia_de, en_vivo, es_nota, es_temporal, prendido)
 from aprender_pista import cargar
 
 COMPARAR_MINIMO = 30
@@ -187,7 +187,7 @@ def linea_salud(hoy=None):
     aprendido = cargar()
     if aprendido is None or not aprendido.veces:
         guardado = leer_objeto_json(en_vivo() / ARCHIVO)
-        if guardado and guardado.get("version") != VERSION:
+        if guardado and guardado.get("version") not in READABLE_VERSIONS:
             return ("Aprendizaje: aprendido.json es de otra versión (lo sigue escribiendo un mapa abierto con el código "
                     "anterior): reinicialo (con el plugin, /neuromapa:abrir --reiniciar) y se rearma solo en un minuto.")
         return ("Aprendizaje: todavía sin datos (se rearma solo: cada minuto con el mapa abierto y, si no, al terminar "

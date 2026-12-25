@@ -36,14 +36,15 @@ import firmas
 import permisos
 import procesos
 import registro
-from archivos import escribir_atomico, hay_candados, leer_objeto_json, soltar_candado, tomar_candado
+from archivos import (escribir_atomico, hay_candados, leer_objeto_json, soltar_candado, sweep_orphan_temps,
+                      tomar_candado)
 from registro import T_DE_LINEA, numero
 from textos import detalle
 
 EN_VIVO = cerebro.DATOS / "en-vivo"
 REGISTRO = EN_VIVO / "eventos.jsonl"
 PUERTOS = range(8765, 8771)
-OPCIONES = ("--sin-navegador", "--puerto", "--demo", "--apagar-solo", "--reiniciar")
+OPCIONES = ("--sin-navegador", "--puerto", "--demo", "--demo-en", "--apagar-solo", "--reiniciar")
 APAGAR_SIN_PESTANAS = 10 * 60
 ESPERA_APAGADO = 8
 CANDADO_ARRANQUE = "servidor.lock"
@@ -58,11 +59,14 @@ MAXIMO_FS = 5
 MOTIVOS_PISTA = ("p", "i", "a")
 DEMORA = 2
 CADA_HUELLA = 10
+INDEX_RETRY = 5.0
+INDEX_RETRY_CAP = 300.0
 EXTRAS = [cerebro.DATOS / "sugerencias.json", CARPETA / "plantilla.html", *sorted((CARPETA / "pagina").glob("*.js")),
           cerebro.DATOS / "hechos.json", cerebro.DATOS / "descartados.json", cerebro.DATOS / "fichas.json"]
 DISPARADORES = {cerebro.normalizar(r) for r in EXTRAS}
-LARGO_CONSULTA = 300
+LARGO_CONSULTA = 4001
 LARGO_CWD = 300
+NOTE_PATH_LIMIT = 1024
 RESULTADOS = 40
 MAXIMO_RESULTADOS = 100
 ESTATICOS = {"/cerebro.html"}
@@ -89,6 +93,8 @@ RE_ETIQUETA_SCRIPT = re.compile(rb"(?m)^<script>")
 ROTADOS_AL_ARRANCAR = 7
 APRENDER_CADA = 60
 RESUMEN = "resumen-dias.json"
+SUMMARY_LOCK = "resumen.lock"
+STARTUP_PRUNE_WAIT = 10
 VERSION_RESUMEN = 1
 DIAS_SIN_COMPRIMIR = 30
 RE_ROTADO = re.compile(r"^(eventos-(\d{8})-(\d{6})(?:-\d+)?\.jsonl)(\.gz)?\Z")
@@ -117,11 +123,14 @@ regenerar = {"en": 0.0}
 regenerar_lock = threading.Lock()
 ordenar_lock = threading.Lock()
 indice = {"actual": None, "armado": None, "claves": frozenset()}
+index_failures = {"streak": 0}
 aprendizaje = {"firma": None, "datos": None, "avisado": False}
 aprendizaje_lock = threading.Lock()
 programa_cambiado = threading.Event()
 entradas = {}
 entradas_lock = threading.Lock()
+used_signatures = {}
+used_signatures_lock = threading.Lock()
 
 
 def clave_de_nota(ruta):
@@ -130,10 +139,13 @@ def clave_de_nota(ruta):
 
 def armar_indice():
     try:
-        nuevo = buscador.desde_disco()
+        nuevo = buscador.desde_disco(current=indice["actual"])
     except Exception as error:
-        print(f"No se pudo armar el índice de búsqueda ({detalle(error)}).")
+        if not index_failures["streak"]:
+            print(f"No se pudo armar el índice de búsqueda ({detalle(error)}).")
+        index_failures["streak"] += 1
         return
+    index_failures["streak"] = 0
     indice["claves"] = frozenset(clave_de_nota(n["ruta"]) for n in nuevo.notas)
     indice["actual"] = nuevo
     indice["armado"] = time.time()
@@ -190,6 +202,7 @@ def regenerador(ultima):
     fallas = 0
     programa = huella_del_programa()
     config = cerebro.firma(configuracion.archivo())
+    retry_at = None
     while True:
         time.sleep(0.25)
         ahora = time.time()
@@ -229,6 +242,15 @@ def regenerador(ultima):
                     if h is not None:
                         ultima = h
             proxima = time.time() + CADA_HUELLA
+        if not getattr(indice["actual"], "viejo", False):
+            retry_at = None
+        elif retry_at is None:
+            retry_at = ahora + min(INDEX_RETRY * 2 ** min(index_failures["streak"], 10), INDEX_RETRY_CAP)
+        elif ahora >= retry_at:
+            armar_indice()
+            retry_at = None
+            if not getattr(indice["actual"], "viejo", False):
+                difundir("cambio", {"t": time.time()})
 
 
 def finito(texto):
@@ -453,46 +475,63 @@ def comprimir(archivo):
     return igual
 
 
-def ordenar_registros(ahora=None):
+def ordenar_registros(ahora=None, seconds=None, wait=0.0):
     if not ordenar_lock.acquire(blocking=False):
         return None
     try:
-        resumen = cargar_resumen()
-        nuevos = 0
-        for logico, archivo in sorted(rotados_todos().items()):
-            if logico in resumen["archivos"]:
-                continue
-            try:
-                resumen["archivos"][logico] = resumir_rotado(archivo)
-                nuevos += 1
-            except (OSError, EOFError, gzip.BadGzipFile):
-                continue
-        if nuevos:
-            escribir_atomico(EN_VIVO / RESUMEN, json.dumps(resumen, ensure_ascii=False, separators=(",", ":")))
-        limite = (time.time() if ahora is None else ahora) - DIAS_SIN_COMPRIMIR * 86400
-        comprimidos = 0
-        for logico, archivo in sorted(rotados_todos().items()):
-            if archivo.name.endswith(".gz") or logico not in resumen["archivos"] or cuando_roto(archivo) > limite:
-                continue
-            try:
-                comprimidos += comprimir(archivo)
-            except OSError:
-                continue
-        dias = cerebro.CONFIG["borrar_registros_dias"]
-        borrados = 0
-        if dias:
-            viejo = (time.time() if ahora is None else ahora) - dias * 86400
-            for logico, archivo in sorted(rotados_todos().items()):
-                if logico not in resumen["archivos"] or cuando_roto(archivo) > viejo:
-                    continue
-                try:
-                    archivo.unlink()
-                    borrados += 1
-                except OSError:
-                    continue
-        return {"resumen": resumen, "nuevos": nuevos, "comprimidos": comprimidos, "borrados": borrados}
+        lock = tomar_candado(EN_VIVO / SUMMARY_LOCK, wait)
+        if lock is None and hay_candados() and EN_VIVO.is_dir():
+            return None
+        try:
+            return prune_records(ahora, None if seconds is None else time.monotonic() + seconds)
+        finally:
+            soltar_candado(lock)
     finally:
         ordenar_lock.release()
+
+
+def prune_records(ahora, deadline):
+    def expired():
+        return deadline is not None and time.monotonic() >= deadline
+
+    sweep_orphan_temps(EN_VIVO, ahora)
+    resumen = cargar_resumen()
+    nuevos = 0
+    for logico, archivo in sorted(rotados_todos().items()):
+        if logico in resumen["archivos"]:
+            continue
+        if nuevos and expired():
+            break
+        try:
+            resumen["archivos"][logico] = resumir_rotado(archivo)
+        except (OSError, EOFError, gzip.BadGzipFile):
+            continue
+        nuevos += 1
+        escribir_atomico(EN_VIVO / RESUMEN, json.dumps(resumen, ensure_ascii=False, separators=(",", ":")))
+    limite = (time.time() if ahora is None else ahora) - DIAS_SIN_COMPRIMIR * 86400
+    comprimidos = 0
+    for logico, archivo in sorted(rotados_todos().items()):
+        if archivo.name.endswith(".gz") or logico not in resumen["archivos"] or cuando_roto(archivo) > limite:
+            continue
+        if expired():
+            break
+        try:
+            comprimidos += comprimir(archivo)
+        except OSError:
+            continue
+    dias = cerebro.CONFIG["borrar_registros_dias"]
+    borrados = 0
+    if dias:
+        viejo = (time.time() if ahora is None else ahora) - dias * 86400
+        for logico, archivo in sorted(rotados_todos().items()):
+            if logico not in resumen["archivos"] or cuando_roto(archivo) > viejo:
+                continue
+            try:
+                archivo.unlink()
+                borrados += 1
+            except OSError:
+                continue
+    return {"resumen": resumen, "nuevos": nuevos, "comprimidos": comprimidos, "borrados": borrados}
 
 
 def sumar_resumenes(resumen, leidos):
@@ -523,12 +562,12 @@ def sumar_resumenes(resumen, leidos):
 
 def ordenar_en_fondo(leidos=None):
     try:
-        hecho = ordenar_registros()
+        hecho = ordenar_registros(wait=STARTUP_PRUNE_WAIT)
     except Exception as error:
         print(f"No pude ordenar los registros viejos ({detalle(error)}).")
         return
-    if hecho and leidos is not None:
-        sumar_resumenes(hecho["resumen"], leidos)
+    if leidos is not None:
+        sumar_resumenes(hecho["resumen"] if hecho else cargar_resumen(), leidos)
 
 
 def datos_aprendidos():
@@ -918,7 +957,19 @@ def usar_entrada(numero):
     return vence is not None and time.monotonic() < vence
 
 
+def first_use(signature):
+    now = time.monotonic()
+    with used_signatures_lock:
+        for old in [s for s, expires in used_signatures.items() if expires <= now]:
+            del used_signatures[old]
+        if signature in used_signatures:
+            return False
+        used_signatures[signature] = now + 2 * firmas.VIGENCIA
+        return True
+
+
 class Manejador(http.server.SimpleHTTPRequestHandler):
+    timeout = 30
     error_message_format = ('<!doctype html><meta charset="utf-8"><title>Neuromapa</title>'
                             '<p style="font:16px system-ui;margin:40px">%(explain)s</p>')
     error_content_type = "text/html; charset=utf-8"
@@ -939,9 +990,8 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
 
     def autorizado(self):
         self.galleta_vieja = False
-        firma = self.headers.get(CABECERA_FIRMA)
-        if firma:
-            return firmas.pedido_valido(clave(), self.path, firma)
+        if self.headers.get(CABECERA_FIRMA):
+            return self.signed_once()
         dada = self.headers.get(CABECERA_CLAVE)
         if dada:
             return hmac.compare_digest(dada.encode("utf-8"), clave().encode("utf-8"))
@@ -977,9 +1027,12 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
                     if RE_OPCION_PAGINA.fullmatch(o) and o.split("=", 1)[0] not in ("clave", "entrada")]
         return "/cerebro.html" + ("?" + "&".join(opciones) if opciones else "")
 
+    def signed_once(self):
+        signature = self.headers.get(CABECERA_FIRMA)
+        return bool(signature) and firmas.pedido_valido(clave(), self.path, signature) and first_use(signature)
+
     def dar_entrada(self):
-        firma = self.headers.get(CABECERA_FIRMA)
-        if not firma or not firmas.pedido_valido(clave(), self.path, firma):
+        if not self.signed_once():
             self.sin_clave()
             return
         self.enviar_json(json.dumps({"entrada": nueva_entrada()}).encode("utf-8"))
@@ -1087,6 +1140,9 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
         if camino == "/historia":
             self.historia()
             return
+        if camino == "/historial-nota":
+            self.note_history()
+            return
         if camino in ESTATICOS:
             self.enviar_pagina()
             return
@@ -1101,8 +1157,7 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
         self.enviar_json(json.dumps({"firma": firmas.del_servidor(clave(), desafio)}).encode("utf-8"))
 
     def apagar(self):
-        firma = self.headers.get(CABECERA_FIRMA)
-        if not firma or not firmas.pedido_valido(clave(), self.path, firma):
+        if not self.signed_once():
             self.sin_clave()
             return
         self.enviar_json(b'{"apagando": true}')
@@ -1170,6 +1225,53 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
             return
         self.enviar_json(json.dumps(datos, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
+    def note_history(self):
+        parametros = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+
+        def param(nombre):
+            return (parametros.get(nombre) or [""])[0]
+
+        def reject(estado, motivo):
+            self.enviar_json(json.dumps({"error": motivo}).encode("utf-8"), estado)
+
+        ruta = param("nota")
+        if not ruta or len(ruta) > NOTE_PATH_LIMIT:
+            reject(400, "nota")
+            return
+        actual = indice["actual"]
+        if actual is None:
+            reject(503, "indice")
+            return
+        clave = clave_de_nota(ruta)
+        real = next((n["ruta"] for n in actual.notas if clave_de_nota(n["ruta"]) == clave), None) \
+            if clave in indice["claves"] else None
+        if real is None:
+            reject(404, "nota")
+            return
+        try:
+            import historial
+            location = historial.note_location(real)
+            if location is None:
+                self.enviar_json(json.dumps({"versiones": [], "sinHistorial": True}).encode("utf-8"))
+                return
+            folder, relative = location
+            version = param("version")
+            if not version:
+                lista = historial.note_versions(folder, relative)
+                if lista is None:
+                    reject(503, "git")
+                    return
+                self.enviar_json(json.dumps({"versiones": lista}, ensure_ascii=False).encode("utf-8"))
+                return
+            datos = historial.note_version_view(folder, relative, version, param("modo") or "texto")
+            if datos is None:
+                reject(404, "version")
+                return
+        except Exception as error:
+            reject(500, type(error).__name__)
+            return
+        self.enviar_json(json.dumps(datos, ensure_ascii=False).encode("utf-8"))
+
     def list_directory(self, path):
         self.send_error(404)
         return None
@@ -1227,12 +1329,13 @@ class Servidor(http.server.ThreadingHTTPServer):
 
 def texto_uso():
     nombre = "neuromapa abrir" if sys.argv[0] == "neuromapa abrir" else "servidor.py"
-    return f"Uso: {nombre} [--sin-navegador] [--puerto N] [--demo] [--reiniciar]"
+    return f"Uso: {nombre} [--sin-navegador] [--puerto N] [--demo | --demo-en] [--reiniciar]"
 
 
 def texto_ayuda():
     return "\n".join([texto_uso(), "Arma la página y abre el mapa en vivo en el navegador, con la clave puesta.", "",
                       "  --demo           el mapa de las notas inventadas de demo/, en vez de las tuyas",
+                      "  --demo-en        lo mismo, con las notas inventadas en inglés (demo/en/)",
                       "  --reiniciar      apaga el mapa que estaba prendido y arranca uno nuevo (después de actualizar "
                       "o de cambiar el config.json)",
                       "  --sin-navegador  no abre el navegador: dice la dirección y dónde está la clave",
@@ -1256,7 +1359,7 @@ def puertos_pedidos():
 
 
 def pedir_entrada(puerto):
-    camino = "/entrada"
+    camino = firmas.unique_path("/entrada")
     conexion = http.client.HTTPConnection("127.0.0.1", puerto, timeout=3)
     try:
         conexion.request("GET", camino, headers={"Host": f"127.0.0.1:{puerto}",
@@ -1339,7 +1442,7 @@ def ya_prendido():
 
 def pedir_apagado(puerto, espera=ESPERA_APAGADO):
     pid = leer_objeto_json(EN_VIVO / "servidor.json").get("pid")
-    camino = "/apagar"
+    camino = firmas.unique_path("/apagar")
     conexion = http.client.HTTPConnection("127.0.0.1", puerto, timeout=3)
     try:
         conexion.request("GET", camino, headers={"Host": f"127.0.0.1:{puerto}",
@@ -1500,7 +1603,7 @@ def arrancar(anterior, candados, ruta_candado, puertos, abrir, solo):
     except OSError:
         pass
     direccion = direccion_para_abrir(servidor.server_address[1], propia=True)
-    demo = " (demo)" if configuracion.archivo() == configuracion.DEMO else ""
+    demo = " (demo)" if configuracion.archivo() in configuracion.DEMOS else ""
     print(f"Neuromapa en vivo{demo}: {a_la_vista(servidor.server_address[1])}", flush=True)
     if solo:
         threading.Thread(target=apagar_sin_pestanas, args=(servidor,), daemon=True).start()

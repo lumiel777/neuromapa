@@ -3,12 +3,14 @@ import base64
 import bisect
 import datetime
 import fnmatch
+import functools
 import hashlib
 import importlib
 import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -73,6 +75,7 @@ DELIMITADORES = set(" \t\r\n`'\"<>|*?()[]{},;=")
 RE_MD = re.compile(r"\.md(?!\w)", re.I)
 RE_COPIA_DE_CONFLICTO = re.compile(r"^(?P<base>.+?)(?: \((?:[^()]*conflicted copy|copia en conflicto)[^()]*\)"
                                    r"|\.sync-conflict-\d{8}-\d{6}(?:-[A-Za-z0-9]+)?)$", re.I)
+RE_BLOCK_SCALAR = re.compile(r"^([>|])[+-]?[1-9]?[+-]?$")
 RE_CLAVE_FRONTMATTER = re.compile(r"^(\s*)(\"[^\"\n]+\"|'[^'\n]+'|[\w\-]+(?:[ \t]+[\w\-]+)*)\s*:\s*(.*)$")
 RE_ADJUNTO = re.compile(r"\.(?!md$)[a-z][a-z0-9]{0,7}$", re.I)
 RE_CODIGO_EN_LINEA = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
@@ -114,6 +117,8 @@ RE_ENCABEZADO = re.compile(r"^ {0,3}(#{1,4})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 RE_ARCHIVO = re.compile(r"\((?:archivo|archive|archived)\)", re.I)
 RE_ARCHIVO_DESCRIPCION = re.compile(r"\s*(?:(?i:\((?:archivo|archive|archived)\))|(?:ARCHIVO|ARCHIVE|ARCHIVED)\b)")
 TRAMO_ABIERTOS = 20
+DATE_HANDOFF = 100000
+MISSING_LISTED = 20
 
 
 def avisar(mensaje):
@@ -144,11 +149,342 @@ def normalizar(ruta):
 CLAUDE_EXCLUIDA = [normalizar(r) for r in CONFIG["excluir_claude_bajo"]]
 
 
-def excluido(ruta):
-    clave = normalizar(ruta)
+IGNORE_FILE_NAME = ".neuromapaignore"
+IGNORE_MAX_BYTES = 262144
+IGNORE_MAX_PATTERNS = 500
+IGNORE_RECHECK_SECONDS = 1.0
+IGNORE_CACHE_LIMIT = 20000
+FOLD_CASE = sys.platform in ("win32", "darwin")
+_ignore_state = {"bases": None, "marks": None, "files": None, "live": ((), {}), "checked": float("-inf")}
+_ignore_lock = threading.Lock()
+
+
+def forget_ignore_cache():
+    with _ignore_lock:
+        _ignore_state.update(bases=None, marks=None, files=None, checked=float("-inf"))
+
+
+def ignore_bases():
+    if _ignore_state["bases"] is None:
+        seen = {}
+        for candidate in [DATOS] + [p["raiz"] for p in CONFIG["proyectos"]] + [r for f in FUENTES for r, _, _ in f["raices"]]:
+            if candidate and not es_de_red(str(candidate)):
+                real = os.path.normpath(str(candidate))
+                seen.setdefault(fold_path(real), real)
+        data_key = fold_path(os.path.normpath(str(DATOS)))
+        _ignore_state["bases"] = [(key, real, key == data_key) for key, real in seen.items()]
+    return _ignore_state["bases"]
+
+
+def fold_path(path):
+    text = nfc(str(path)).replace("\\", "/")
+    return text.lower() if FOLD_CASE else text
+
+
+IGNORE_MAX_PATTERN_CHARS = 255
+IGNORE_MAX_STARS = 3
+IGNORE_MAX_DOUBLE_STARS = 2
+IGNORE_MEMO_LIMIT = 50000
+IGNORE_MAX_PATH_PATTERNS = 50
+IGNORE_MAX_DEPTH = 40
+IGNORE_OPS_BUDGET = 200000
+GLOB_STAR = ("S",)
+GLOB_ANY = ("Q",)
+
+
+def glob_class_end(segment, start):
+    j = start + 1
+    if j < len(segment) and segment[j] == "!":
+        j += 1
+    if j < len(segment) and segment[j] == "]":
+        j += 1
+    return segment.find("]", j)
+
+
+def compile_glob_segment(segment):
+    tokens, i = [], 0
+    while i < len(segment):
+        c = segment[i]
+        if c == "*":
+            while i + 1 < len(segment) and segment[i + 1] == "*":
+                i += 1
+            if not tokens or tokens[-1] != GLOB_STAR:
+                tokens.append(GLOB_STAR)
+        elif c == "?":
+            tokens.append(GLOB_ANY)
+        elif c == "[" and glob_class_end(segment, i) > 0:
+            end = glob_class_end(segment, i)
+            body = segment[i + 1:end]
+            negate = body[:1] == "!"
+            body = body[1:] if negate else body
+            singles, ranges, j = set(), [], 0
+            while j < len(body):
+                if j + 2 < len(body) and body[j + 1] == "-":
+                    ranges.append((body[j], body[j + 2]))
+                    j += 3
+                else:
+                    singles.add(body[j])
+                    j += 1
+            tokens.append(("C", negate, frozenset(singles), tuple(ranges)))
+            i = end
+        else:
+            tokens.append(("L", c))
+        i += 1
+    if sum(1 for t in tokens if t == GLOB_STAR) > IGNORE_MAX_STARS:
+        return None
+    glob = GlobTokens(tokens)
+    glob.fixed = sum(1 for t in tokens if t != GLOB_STAR)
+    return glob
+
+
+class GlobTokens(tuple):
+    fixed = 0
+
+
+def glob_token_matches(token, char):
+    kind = token[0]
+    if kind == "L":
+        return token[1] == char
+    if kind == "Q":
+        return True
+    inside = char in token[2] or any(low <= char <= high for low, high in token[3])
+    return inside != token[1]
+
+
+class IgnoreBudgetExceeded(Exception):
+    pass
+
+
+def glob_match(tokens, name, budget=None):
+    size = len(name)
+    count = len(tokens)
+    if budget is not None:
+        budget[0] -= count + 1
+        if budget[0] < 0:
+            raise IgnoreBudgetExceeded()
+    if tokens and tokens[0][0] == "L" and (not size or name[0] != tokens[0][1]):
+        return False
+    if tokens and tokens[-1][0] == "L" and (not size or name[-1] != tokens[-1][1]):
+        return False
+    if tokens.fixed > size:
+        return False
+    if budget is not None:
+        budget[0] -= size * count
+        if budget[0] < 0:
+            raise IgnoreBudgetExceeded()
+    t = n = mark = 0
+    star = -1
+    while n < size:
+        if t < count and tokens[t] == GLOB_STAR:
+            star, mark = t, n
+            t += 1
+        elif t < count and glob_token_matches(tokens[t], name[n]):
+            t += 1
+            n += 1
+        elif star != -1:
+            mark += 1
+            t, n = star + 1, mark
+        else:
+            return False
+    while t < count and tokens[t] == GLOB_STAR:
+        t += 1
+    return t == count
+
+
+def literal_of_segment(tokens):
+    if tokens and all(t[0] == "L" for t in tokens):
+        return "".join(t[1] for t in tokens)
+    return None
+
+
+def ignore_patterns(text, is_global):
+    rules = {"exact_any": set(), "exact_dir": set(), "names_any": [], "names_dir": [], "free": [], "by_literal": {},
+             "memo_any": {}, "memo_dir": {}}
+    count = path_count = 0
+    for line in text.replace(chr(0xFEFF), "").splitlines():
+        line = nfc(line.strip()).replace("\\", "/")
+        if FOLD_CASE:
+            line = line.lower()
+        if not line or line.startswith(("#", "!")) or len(line) > IGNORE_MAX_PATTERN_CHARS:
+            continue
+        dir_only = line.endswith("/")
+        body = line.rstrip("/")
+        floating = body.startswith("**/")
+        if floating:
+            body = body[3:]
+        explicit = body.startswith("/")
+        body = "/".join(s for s in body.split("/") if s)
+        if not body:
+            continue
+        segments = body.split("/")
+        if sum(1 for s in segments if s == "**") > IGNORE_MAX_DOUBLE_STARS:
+            continue
+        compiled = [None if s == "**" else compile_glob_segment(s) for s in segments]
+        if any(c is None and s != "**" for c, s in zip(compiled, segments)):
+            continue
+        is_path = len(segments) > 1 or (explicit and not is_global)
+        if is_path and path_count >= IGNORE_MAX_PATH_PATTERNS:
+            continue
+        count += 1
+        if count > IGNORE_MAX_PATTERNS:
+            break
+        path_count += is_path
+        if len(segments) == 1 and not (explicit and not is_global):
+            if re.search(r"[*?\[]", body):
+                rules["names_dir" if dir_only else "names_any"].append(compiled[0] or compile_glob_segment("*"))
+            else:
+                rules["exact_dir" if dir_only else "exact_any"].add(body)
+            continue
+        entry = (tuple(compiled), dir_only, (is_global or floating) and not (explicit and not is_global))
+        literal = next((literal_of_segment(c) for c in compiled if c is not None and literal_of_segment(c)), None)
+        if literal:
+            rules["by_literal"].setdefault(literal, []).append(entry)
+        else:
+            rules["free"].append(entry)
+    empty = not (rules["exact_any"] or rules["exact_dir"] or rules["names_any"] or rules["names_dir"] or rules["free"]
+                 or rules["by_literal"])
+    return None if empty else rules
+
+
+def read_ignore_file(path, previous, is_global):
+    try:
+        state = os.stat(path)
+    except OSError:
+        return None
+    mark = (state.st_mtime_ns, state.st_size)
+    if previous is not None and previous[0] == mark:
+        return previous
+    if state.st_size > IGNORE_MAX_BYTES or not os.path.isfile(path):
+        return (mark, None)
+    try:
+        with open(path, "rb") as f:
+            return (mark, ignore_patterns(f.read().decode("utf-8", "replace"), is_global))
+    except (OSError, ValueError, re.error, RecursionError):
+        return (mark, None)
+
+
+def active_ignore_rules():
+    live = _ignore_state["live"]
+    now = time.monotonic()
+    if now - _ignore_state["checked"] < IGNORE_RECHECK_SECONDS:
+        return live
+    waits = not live[0] and _ignore_state["marks"] is None
+    if not _ignore_lock.acquire(blocking=waits):
+        return live
+    live = _ignore_state["live"]
+    try:
+        _ignore_state["checked"] = now
+        previous = _ignore_state.get("files") or {}
+        files, marks = {}, []
+        for key, real, is_global in list(ignore_bases()):
+            read = read_ignore_file(os.path.join(real, IGNORE_FILE_NAME), previous.get(key), is_global)
+            files[key] = read
+            marks.append((key, read[0] if read else None))
+        _ignore_state["files"] = files
+        if tuple(marks) != _ignore_state["marks"]:
+            _ignore_state["marks"] = tuple(marks)
+            rules = tuple((key, is_global, files[key][1]) for key, _, is_global in ignore_bases()
+                          if files.get(key) and files[key][1])
+            live = (rules, {})
+            _ignore_state["live"] = live
+    except Exception:
+        pass
+    finally:
+        _ignore_lock.release()
+    return live
+
+
+def part_matches_globs(globs, memo, part, budget=None):
+    hit = memo.get(part)
+    if hit is None:
+        hit = len(part) <= IGNORE_MAX_PATTERN_CHARS and any(glob_match(g, part, budget) for g in globs)
+        if len(memo) >= IGNORE_MEMO_LIMIT:
+            memo.clear()
+        memo[part] = hit
+    return hit
+
+
+def path_pattern_matches(entry, parts, is_folder, budget=None, total=None):
+    segments, dir_only, floating = entry
+    size = len(parts)
+    total = size if total is None else total
+    current = set(range(size + 1)) if floating else {0}
+    for segment in segments:
+        if segment is None:
+            current = set(range(min(current), size + 1))
+        else:
+            current = {p + 1 for p in current if p < size and len(parts[p]) <= IGNORE_MAX_PATTERN_CHARS
+                       and glob_match(segment, parts[p], budget)}
+        if not current:
+            return False
+    return any(k >= 1 and (not dir_only or k < total or is_folder) for k in current)
+
+
+def matches_ignore(rules, text, is_folder):
+    parts = [p for p in text.split("/") if p]
+    folders = parts if is_folder else parts[:-1]
+    if (rules["exact_dir"] and not rules["exact_dir"].isdisjoint(folders)) or (
+            rules["exact_any"] and not rules["exact_any"].isdisjoint(parts)):
+        return True
+    budget = [IGNORE_OPS_BUDGET]
+    try:
+        if rules["names_dir"] and any(part_matches_globs(rules["names_dir"], rules["memo_dir"], p, budget)
+                                      for p in folders[-IGNORE_MAX_DEPTH:]):
+            return True
+        if rules["names_any"] and any(part_matches_globs(rules["names_any"], rules["memo_any"], p, budget)
+                                      for p in parts[-IGNORE_MAX_DEPTH:]):
+            return True
+        tail, head = parts[-IGNORE_MAX_DEPTH:], parts[:IGNORE_MAX_DEPTH]
+        candidates = list(rules["free"])
+        for part in set(parts):
+            candidates.extend(rules["by_literal"].get(part, ()))
+        return any(path_pattern_matches(entry, tail, is_folder, budget) if entry[2]
+                   else path_pattern_matches(entry, head, is_folder, budget, len(parts)) for entry in candidates)
+    except IgnoreBudgetExceeded:
+        return False
+
+
+def ignored_by_file(path, is_folder=False):
+    try:
+        rules, cache = active_ignore_rules()
+        if not rules:
+            return False
+        full = fold_path(os.path.normpath(str(path)))
+        key = (full, is_folder)
+        hit = cache.get(key)
+        if hit is None:
+            hit = False
+            for base, is_global, compiled in rules:
+                if is_global:
+                    relative = full
+                elif full.startswith(base + "/"):
+                    relative = full[len(base) + 1:]
+                else:
+                    continue
+                if matches_ignore(compiled, relative, is_folder):
+                    hit = True
+                    break
+            if len(cache) >= IGNORE_CACHE_LIMIT:
+                cache.clear()
+            cache[key] = hit
+        return hit
+    except Exception:
+        return False
+
+
+def excluded_by_config(path):
+    clave = normalizar(path)
     if any(f in clave for f in FRAGMENTOS_EXCLUIDOS):
         return True
     return "\\.claude\\" in clave and any(clave.startswith(f"{base}\\") for base in CLAUDE_EXCLUIDA)
+
+
+def folder_excluded_by_config(path):
+    return excluded_by_config(os.path.join(str(path), "x"))
+
+
+def excluido(ruta, is_folder=False):
+    return excluded_by_config(ruta) or ignored_by_file(ruta, is_folder)
 
 
 _bovedas = {}
@@ -247,7 +583,7 @@ def saltea_pesada(carpetas):
 
 def fuente_de_ruta(ruta):
     clave = normalizar(ruta)
-    if not clave.endswith(".md") or excluido(clave):
+    if not clave.endswith(".md") or excluido(ruta):
         return None
     for fuente in FUENTES:
         for raiz, recursivo, _ in fuente["raices"]:
@@ -277,15 +613,67 @@ sin_entrar = {}
 
 def no_pude_entrar(error):
     ruta = str(error.filename or "")
-    if ruta:
+    if ruta and not folder_excluded_by_config(ruta):
         motivo = "no tengo permiso para leerla" if isinstance(error, PermissionError) else (error.strerror or str(error))
         sin_entrar[normalizar(ruta)] = (ruta, motivo)
 
 
-def archivo_propio(ruta, raiz):
-    destino = os.path.normcase(os.path.realpath(ruta))
-    base = os.path.normcase(os.path.realpath(raiz)).rstrip("\\/")
-    return os.path.isfile(destino) and destino.startswith(base + os.sep)
+_real_folders = {}
+_scan_cache = None
+
+
+def scan_folder(folder):
+    cache = _scan_cache
+    found = None if cache is None else cache.get(folder)
+    if found is None:
+        folders, files = [], {}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    is_folder = entry.is_dir()
+                except OSError:
+                    is_folder = False
+                if is_folder:
+                    folders.append((entry.name, entry.is_symlink()))
+                else:
+                    files[entry.name] = entry
+        found = folders, files
+        if cache is not None:
+            cache[folder] = found
+    return found
+
+
+def walk_folders(base, onerror):
+    pending = [str(base)]
+    while pending:
+        folder = pending.pop()
+        try:
+            folders, files = scan_folder(folder)
+        except OSError as error:
+            onerror(error)
+            continue
+        names = [name for name, _ in folders]
+        links = {name for name, is_link in folders if is_link}
+        yield folder, names, files
+        pending.extend(os.path.join(folder, name) for name in reversed(names) if name not in links)
+
+
+def real_folder(folder):
+    key = str(folder)
+    found = _real_folders.get(key)
+    if found is None:
+        found = _real_folders[key] = os.path.normcase(os.path.realpath(key)).rstrip("\\/")
+    return found
+
+
+def archivo_propio(entry, folder, raiz):
+    if entry is None:
+        return False
+    base = real_folder(raiz)
+    if entry.is_symlink():
+        destino = os.path.normcase(os.path.realpath(entry.path))
+        return os.path.isfile(destino) and destino.startswith(base + os.sep)
+    return entry.is_file() and f"{real_folder(folder)}{os.sep}{os.path.normcase(entry.name)}".startswith(base + os.sep)
 
 
 def listar(raiz, recursivo, avisar_si_falta=True):
@@ -310,16 +698,18 @@ def listar(raiz, recursivo, avisar_si_falta=True):
             avisar(f"no existe la carpeta {base}")
     elif not recursivo:
         try:
+            entries = scan_folder(str(base))[1]
             for p in base.iterdir():
-                if p.suffix.lower() == ".md" and archivo_propio(p, base):
+                if p.suffix.lower() == ".md" and archivo_propio(entries.get(p.name), base, base):
                     sumar(p)
         except OSError as error:
             error.filename = error.filename or str(base)
             no_pude_entrar(error)
     else:
         en_boveda = not es_de_red(str(base)) and boveda_de(base)
-        for actual, carpetas, archivos in os.walk(base, onerror=no_pude_entrar):
-            carpetas[:] = [c for c in carpetas if not carpeta_podada(c) and not (en_boveda and c.startswith("."))]
+        for actual, carpetas, archivos in walk_folders(base, no_pude_entrar):
+            carpetas[:] = [c for c in carpetas if not carpeta_podada(c) and not (en_boveda and c.startswith("."))
+                           and not folder_excluded_by_config(os.path.join(actual, c))]
             for c in [c for c in carpetas if es_sensible(os.path.join(actual, c))]:
                 delicadas[normalizar(os.path.join(actual, c))] = os.path.join(actual, c)
             carpetas[:] = [c for c in carpetas if not es_sensible(os.path.join(actual, c))]
@@ -329,8 +719,8 @@ def listar(raiz, recursivo, avisar_si_falta=True):
                 if salteadas:
                     podadas[normalizar(actual)] = (actual, len(salteadas))
                 carpetas[:] = [c for c in carpetas if c.lower() in pesada["bajar_solo"]]
-            for a in archivos:
-                if a.lower().endswith(".md") and archivo_propio(Path(actual) / a, base):
+            for a, entry in archivos.items():
+                if a.lower().endswith(".md") and archivo_propio(entry, actual, base):
                     sumar(Path(actual) / a)
     salida.sort(key=lambda p: orden_natural(str(p)))
     _listados[llave] = salida
@@ -338,8 +728,19 @@ def listar(raiz, recursivo, avisar_si_falta=True):
 
 
 def huella(extras=()):
+    global _scan_cache
+    _scan_cache = {}
+    try:
+        return fingerprint(extras)
+    finally:
+        _scan_cache = None
+
+
+def fingerprint(extras):
     _listados.clear()
+    _real_folders.clear()
     _bovedas.clear()
+    forget_ignore_cache()
     vistos = set()
     partes = []
     for fuente in FUENTES:
@@ -353,7 +754,7 @@ def huella(extras=()):
                     partes.append((opciones,) + firma(opciones))
             for ruta in listar(raiz, recursivo, False):
                 clave = normalizar(ruta)
-                if clave in vistos or excluido(clave):
+                if clave in vistos or excluido(ruta):
                     continue
                 vistos.add(clave)
                 partes.append((clave,) + firma(ruta))
@@ -391,7 +792,7 @@ def decodificar(crudo):
     try:
         return crudo.decode("cp1252"), None
     except UnicodeDecodeError:
-        return None, None
+        return crudo.decode("latin-1"), ("latin1",)
 
 
 TOPE_NOTA = 16 * 1024 * 1024
@@ -399,7 +800,10 @@ TOPE_NOTA = 16 * 1024 * 1024
 
 def leer_texto(ruta, problemas=None):
     with open(ruta, "rb") as f:
-        crudo = f.read(TOPE_NOTA + 1)
+        size = os.fstat(f.fileno()).st_size
+        crudo = f.read(min(size, TOPE_NOTA) + 1)
+        if len(crudo) > size:
+            crudo += f.read(TOPE_NOTA + 1 - len(crudo))
     if len(crudo) > TOPE_NOTA:
         raise OSError(f"pesa más de {TOPE_NOTA // (1024 * 1024)} MB y no la leo entera; si es una nota, partila con "
                       "--partir")
@@ -434,8 +838,9 @@ def separar_frontmatter(texto):
         return {}, texto
     datos = {}
     padre = None
-    for linea in lineas[1:fin]:
-        if not linea.strip() or linea.lstrip().startswith("#"):
+    consumed = 1
+    for i, linea in enumerate(lineas[1:fin], 1):
+        if i < consumed or not linea.strip() or linea.lstrip().startswith("#"):
             continue
         item = re.match(r"^\s*-\s+(.*)$", linea)
         if item:
@@ -450,15 +855,23 @@ def separar_frontmatter(texto):
             continue
         sangria, clave, valor = m.groups()
         clave = clave.strip("\"'")
+        marker = RE_BLOCK_SCALAR.match(valor.strip())
+        if marker:
+            consumed = i + 1
+            while consumed < fin and (not lineas[consumed].strip()
+                                      or len(lineas[consumed]) - len(lineas[consumed].lstrip()) > len(sangria)):
+                consumed += 1
+            body = [renglon.strip() for renglon in lineas[i + 1:consumed]]
+            block = ("\n".join(body) if marker.group(1) == "|" else " ".join(filter(None, body))).strip()
         if not sangria:
             if valor.strip() == "":
                 datos[clave] = {}
                 padre = clave
             else:
-                datos[clave] = desentrecomillar(valor)
+                datos[clave] = block if marker else desentrecomillar(valor)
                 padre = None
         elif padre is not None and isinstance(datos[padre], dict):
-            datos[padre][clave] = desentrecomillar(valor)
+            datos[padre][clave] = block if marker else desentrecomillar(valor)
     if not datos:
         return {}, texto
     return datos, "\n".join(lineas[fin + 1:])
@@ -683,9 +1096,10 @@ def fragmento(texto, inicio, fin, ancho=120):
     return ("…" if a > 0 else "") + s + ("…" if b < len(texto) else "")
 
 
+@functools.lru_cache(maxsize=16)
 def tramos_de_codigo(texto):
     if "`" not in texto and "~~~" not in texto:
-        return []
+        return ()
     tramos = []
     abierto = None
     pos = 0
@@ -702,7 +1116,7 @@ def tramos_de_codigo(texto):
         pos += len(linea) + 1
     if abierto is not None:
         tramos.append((abierto, len(texto)))
-    return tramos
+    return tuple(tramos)
 
 
 def en_codigo(tramos, posicion):
@@ -805,6 +1219,7 @@ class Cerebro:
         self.slugs_memoria = {}
         self.slugs_mencionables = {}
         self.por_nombre_sin_md = {}
+        self.by_alias = {}
         self.handoff_por_numero = {}
         self.cabeceras = {}
         self.declaran = set()
@@ -834,6 +1249,7 @@ class Cerebro:
         self.gemelas = set()
 
     def recolectar(self):
+        forget_ignore_cache()
         reclamados = {}
         for fuente in FUENTES:
             patron = fuente.get("patron", "*.md").lower()
@@ -850,14 +1266,14 @@ class Cerebro:
                                                   "cambia en mayúsculas; en Windows serían la misma nota: cambiale el "
                                                   "nombre a una)")
                         continue
-                    if excluido(ruta):
+                    if excluded_by_config(ruta):
                         continue
                     if not fnmatch.fnmatchcase(nombre, patron):
                         continue
                     if any(fnmatch.fnmatchcase(nombre, e) for e in excluir):
                         continue
                     reclamados[clave] = str(ruta)
-                    if es_oculta(ruta):
+                    if ignored_by_file(ruta) or es_oculta(ruta):
                         self.ocultas.add(clave)
                         self.ocultas_por_nombre.setdefault(nfc(ruta.stem.lower()), []).append(clave)
                         continue
@@ -871,9 +1287,6 @@ class Cerebro:
             estado = ruta.stat()
         except OSError as error:
             self.no_leidos.append(f"{ruta} ({error})")
-            return
-        if texto is None:
-            self.no_leidos.append(f"{ruta} (ni UTF-8 ni cp1252)")
             return
         if identificador in self.por_id:
             self.no_leidos.append(f"{ruta} (en el mapa le toca el mismo nombre que a {self.por_id[identificador]['ruta']}: "
@@ -969,9 +1382,13 @@ class Cerebro:
                 t["ids"].add(identificador)
             nombre = Path(nodo["ruta"]).name
             self.por_nombre_sin_md.setdefault(nfc(Path(nombre).stem.lower()), []).append(identificador)
+            for alias in nodo.get("_alias", ()):
+                owners = self.by_alias.setdefault(nfc(alias.strip().lower()), [])
+                if identificador not in owners:
+                    owners.append(identificador)
             m = RE_HANDOFF_ARCHIVO.match(nombre)
             if m and m.group(1) and nombre.lower() == f"{PREFIJO_HANDOFF}_{m.group(1)}.md":
-                self.handoff_por_numero[int(m.group(1))] = identificador
+                self.handoff_por_numero.setdefault(int(m.group(1)), []).append(identificador)
             if self.fuente_de[identificador].get("memoria"):
                 grupo = nodo["grupo"]
                 for s in {nodo["slug"].lower(), Path(nombre).stem.lower()}:
@@ -1181,7 +1598,14 @@ class Cerebro:
             if len(mismos) == 1:
                 return mismos[0], None
             return None, candidatos
-        return None, None
+        if self.lleva_a_oculta(origen, d):
+            return None, None
+        source_id = self.fuente_de[origen]["id"]
+        by_alias = [c for c in self.by_alias.get(dl, []) if self.fuente_de[c]["id"] == source_id]
+        if len(by_alias) > 1:
+            same_place = self.mismo_lugar(origen, by_alias)
+            return (same_place[0], None) if len(same_place) == 1 else (None, by_alias)
+        return (by_alias[0], None) if by_alias else (None, None)
 
     def analizar_wiki(self, origen, texto, en_cuerpo=True):
         codigo = tramos_de_codigo(texto)
@@ -1374,8 +1798,8 @@ class Cerebro:
                     self.agregar(origen, mismos[0], "mencion", fragmento(texto, inicio, m.end()))
                 else:
                     pendientes.append((texto, inicio, m.end(), candidatos, k == 0))
-            for m in RE_HANDOFF.finditer(texto):
-                destino = self.handoff_por_numero.get(int(m.group(1)))
+            for m in RE_HANDOFF.finditer(texto) if f"{PREFIJO_HANDOFF}_" in texto.lower() else ():
+                destino = self.handoff_for(origen, int(m.group(1)))
                 if destino:
                     self.agregar(origen, destino, "mencion", fragmento(texto, m.start(), m.end()))
             codigo = tramos_de_codigo(texto)
@@ -1413,15 +1837,29 @@ class Cerebro:
             candidatos = self.mismo_lugar(origen, candidatos)
         return candidatos[0] if len(candidatos) == 1 else None
 
+    def nearest_handoff(self, origen, candidates):
+        folder, project = self.carpeta_de.get(origen), self.proyecto_de.get(origen)
+        source = self.fuente_de[origen]["id"]
+        for same in (lambda c: self.carpeta_de[c] == folder, lambda c: project and self.proyecto_de.get(c) == project,
+                     lambda c: self.fuente_de[c]["id"] == source):
+            found = next((c for c in candidates if same(c)), None)
+            if found is not None:
+                return found
+        return candidates[-1]
+
+    def handoff_for(self, origen, numero):
+        candidates = self.handoff_por_numero.get(numero)
+        return self.nearest_handoff(origen, candidates) if candidates else None
+
     def analizar_respuestas(self):
-        numero_de = {i: n for n, i in self.handoff_por_numero.items()}
+        numero_de = {i: n for n, ids in self.handoff_por_numero.items() for i in ids}
         respondidos = set()
         cerrados = set()
         for origen, cabecera in self.cabeceras.items():
             destinos = []
             for numeros, texto in cabecera["respuestas"]:
                 for numero in numeros:
-                    destino = self.handoff_por_numero.get(numero)
+                    destino = self.handoff_for(origen, numero)
                     if destino is None:
                         self.respuestas_rechazadas.append((origen, numero))
                         continue
@@ -1438,10 +1876,10 @@ class Cerebro:
                 respondidos.update(destinos)
             if destinos or cabecera["ninguno"]:
                 self.declaran.add(origen)
-            cerrados.update(self.handoff_por_numero[n] for n in cabecera["cerrados"] if n in self.handoff_por_numero)
+            cerrados.update(self.handoff_for(origen, n) for n in cabecera["cerrados"] if n in self.handoff_por_numero)
         if not numero_de:
             return
-        ultimo = max(numero_de.values())
+        ultimo = max((n for n in numero_de.values() if n < DATE_HANDOFF), default=max(numero_de.values()))
         for identificador, numero in sorted(numero_de.items(), key=lambda par: par[1]):
             cabecera = self.cabeceras.get(identificador)
             if numero <= ultimo - TRAMO_ABIERTOS or cabecera is None:
@@ -1460,20 +1898,28 @@ class Cerebro:
     def analizar_cadena(self):
         handoffs = [n for n in self.nodos if n["tipo"] == "handoff"]
         numerados = sorted(self.handoff_por_numero.items())
+        numbered = {i for _, ids in numerados for i in ids}
         base = [n["id"] for n in handoffs if Path(n["ruta"]).name.lower() == f"{PREFIJO_HANDOFF}.md"]
-        sueltos = sorted((n["id"] for n in handoffs if n["id"] not in base
-                          and n["id"] not in self.handoff_por_numero.values()), key=orden_natural)
-        secuencia = [(None, i) for i in base + sueltos] + [(numero, i) for numero, i in numerados]
-        for (n1, a), (n2, b) in zip(secuencia, secuencia[1:]):
-            if b in self.declaran or any(self.fuertes.get(par, ("",))[0] == "responde" for par in ((a, b), (b, a))):
-                continue
-            nombre_b = Path(self.por_id[b]["ruta"]).stem
-            texto = f"sigue en {nombre_b}"
-            if n2 is not None:
-                faltan = list(range((n1 if n1 is not None else 1) + 1, n2))
-                if faltan:
-                    texto += f' (no existe{"n" if len(faltan) > 1 else ""} el {", ".join(str(f) for f in faltan)})'
-            self.agregar(a, b, "cadena", texto)
+        sueltos = sorted((n["id"] for n in handoffs if n["id"] not in base and n["id"] not in numbered),
+                         key=orden_natural)
+        secuencia = [(None, [i]) for i in base + sueltos] + numerados
+        for (n1, previous), (n2, following) in zip(secuencia, secuencia[1:]):
+            pairs = [(a, self.nearest_handoff(a, following)) for a in previous]
+            reached = {b for _, b in pairs}
+            pairs += [(self.nearest_handoff(b, previous), b) for b in following if b not in reached]
+            for a, b in pairs:
+                if b in self.declaran or any(self.fuertes.get(par, ("",))[0] == "responde" for par in ((a, b), (b, a))):
+                    continue
+                nombre_b = Path(self.por_id[b]["ruta"]).stem
+                texto = f"sigue en {nombre_b}"
+                if n2 is not None and n2 < DATE_HANDOFF:
+                    first = (n1 if n1 is not None else 1) + 1
+                    count = n2 - first
+                    if count > MISSING_LISTED:
+                        texto += f" (faltan {count} entre el {first - 1} y el {n2})"
+                    elif count > 0:
+                        texto += f' (no existe{"n" if count > 1 else ""} el {", ".join(str(f) for f in range(first, n2))})'
+                self.agregar(a, b, "cadena", texto)
 
     def cargar_sugerencias(self, ruta):
         if not ruta.is_file():
@@ -1596,7 +2042,7 @@ class Cerebro:
         for de, a in self.fuertes:
             conectados.add(de)
             conectados.add(a)
-        con_cadena = set(self.handoff_por_numero.values())
+        con_cadena = {i for ids in self.handoff_por_numero.values() for i in ids}
         for de, a, clase in self.otras:
             if clase == "cadena":
                 con_cadena.add(de)
@@ -1710,8 +2156,8 @@ def a_javascript(datos):
 
 
 def desde_disco(con_parecidas=False, con_entidades=True):
-    _listados.clear()
-    _bovedas.clear()
+    for seen in (_listados, _real_folders, _bovedas, podadas, delicadas, sin_entrar):
+        seen.clear()
     cerebro = Cerebro()
     cerebro.recolectar()
     cerebro.analizar(DATOS / "sugerencias.json", con_parecidas=con_parecidas, con_entidades=con_entidades)
@@ -1790,6 +2236,8 @@ def armar_parser(epilogo):
                         help="el archivo de conexiones sugeridas a mano (sugerencias.json)")
     parser.add_argument("--demo", action="store_true",
                         help="usa las notas de ejemplo de la carpeta demo, con su propio config.json, sin tocar las tuyas")
+    parser.add_argument("--demo-en", action="store_true",
+                        help="como --demo, con las notas de ejemplo en inglés (carpeta demo/en)")
     modo = parser.add_mutually_exclusive_group()
     modo.add_argument("--salud", action="store_true",
                       help="solo revisa la memoria e imprime lo que encontró, sin escribir cerebro.html")
@@ -1847,9 +2295,9 @@ def armar_parser(epilogo):
                            "--propuestas")
     modo.add_argument("--descartar", metavar="NÚMEROS",
                       help="descarta esas propuestas (1,3, o «todas») para que no se vuelvan a proponer")
-    modo.add_argument("--descartar-aviso", metavar="RUTA:LÍNEA",
-                      help="calla un «para revisar» del médico que ya se comprobó: deja de salir en --salud, la página "
-                           "y la pista, hasta que ese renglón cambie")
+    modo.add_argument("--descartar-aviso", metavar="RUTA:LÍNEA", nargs="+",
+                      help="calla uno o varios «para revisar» del médico que ya se comprobaron: dejan de salir en --salud, "
+                           "la página y la pista, hasta que ese renglón cambie")
     parser.add_argument("--motivo", default="", help="con --descartar-aviso: por qué no hace falta tocar la nota")
     modo.add_argument("--descartados", action="store_true",
                       help="lista los avisos del médico descartados a mano y si siguen callados")
@@ -2042,6 +2490,9 @@ def imprimir_salud(cerebro, medico, todo, segundos):
         if problema[0] == "utf16":
             otras.append(f"AVISO   {ruta} está guardada en UTF-16: se lee bien, pero --partir y --renombrar no la tocan "
                          "hasta que se guarde en UTF-8.")
+        elif problema[0] == "latin1":
+            otras.append(f"AVISO   {ruta} no está guardada en UTF-8 ni en cp1252: la leí como latin-1 y algunas letras "
+                         "pueden verse mal. Guárdala en UTF-8.")
         elif problema[0] == "fecha":
             otras.append(f"AVISO   {ruta} tiene una fecha de archivo que no se puede leer (de antes de 1970 o muy lejana): "
                          "en el mapa va sin fecha, o con la «modified» del encabezado. Se arregla guardándola de nuevo.")
@@ -2085,6 +2536,12 @@ def main(epilogo=None):
     if codigo is not None:
         return codigo
     comienzo = time.perf_counter()
+    if not argumentos.salud:
+        try:
+            Path(argumentos.salida).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(f"Error: no pude crear la carpeta de --salida ({detalle(error)})")
+            return 1
     cerebro = Cerebro()
     cerebro.recolectar()
     cantidad_sugerencias = cerebro.analizar(Path(argumentos.sugerencias))
@@ -2197,7 +2654,11 @@ def escribir_pagina(datos, plantilla, salida):
     if locales:
         html = html.replace("</head>", f"{locales}\n</head>", 1)
     html = html.replace(MARCADOR, f"window.CEREBRO = {a_javascript(datos_pagina)};", 1)
-    escribir_atomico(salida, html)
+    try:
+        escribir_atomico(salida, html)
+    except OSError as error:
+        print(f"Error: no pude escribir {salida} ({sin_control(str(error))})")
+        return 1
     tamano = salida.stat().st_size
     print(f"HTML: {salida} ({decimal(tamano / 1048576, 2)} MB)")
     return 0

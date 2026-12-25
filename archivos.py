@@ -1,9 +1,10 @@
 import json
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
+
+import permisos
 
 try:
     import msvcrt
@@ -16,6 +17,8 @@ except ImportError:
 
 ESPERA_REEMPLAZO = 2.0
 HOLGURA_RELOJ = 2.0
+ORPHAN_TEMP_AGE = 86400
+RE_ATOMIC_TEMP = re.compile(r"\..+\.[a-z0-9_]{8}\.tmp\Z")
 MARCA_PAGINA = "/*__PAGINA__*/\n"
 CARPETAS_SENSIBLES = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", "gcloud", ".password-store")
 EXTENSIONES_SENSIBLES = ("pem", "key", "pfx", "p12", "ppk", "kdbx", "jks", "keystore", "tfstate", "tfstate.backup",
@@ -102,6 +105,7 @@ def escribir_atomico(ruta, contenido):
             archivo.flush()
             os.fsync(archivo.fileno())
         return
+    import tempfile
     fd, temporal = tempfile.mkstemp(dir=ruta.parent, prefix=f".{ruta.name}.", suffix=".tmp")
     try:
         with abrir_para_escribir(fd, binario) as archivo:
@@ -123,6 +127,51 @@ def escribir_atomico(ruta, contenido):
                 os.remove(temporal)
             except OSError:
                 pass
+
+
+def sweep_orphan_temps(folder, now=None):
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        found = list(Path(folder).iterdir())
+    except OSError:
+        return 0
+    for path in found:
+        try:
+            if RE_ATOMIC_TEMP.match(path.name) and path.is_file() and now - path.stat().st_mtime > ORPHAN_TEMP_AGE:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def backup_state_file(path, keep=5, now=None, force=False):
+    try:
+        path = Path(path)
+        if not path.is_file() or es_sensible(path):
+            return None
+        root = path.parent.parent if path.parent.name == "en-vivo" else path.parent
+        folder = root / "respaldos" / "estado" / path.name
+        moment = time.localtime(now)
+        today = time.strftime("%Y%m%d", moment)
+        shape = re.compile(rf"^\d{{8}}-\d{{6}}-{re.escape(path.name)}$")
+        existing = [p for p in folder.iterdir() if shape.match(p.name)] if folder.is_dir() else []
+        if not force and any(p.name.startswith(f"{today}-") for p in existing):
+            return None
+        permisos.crear(folder)
+        target = folder / f"{time.strftime('%Y%m%d-%H%M%S', moment)}-{path.name}"
+        escribir_atomico(target, path.read_bytes())
+        others = sorted((p for p in existing if p != target), key=lambda p: p.name)
+        room = max(0, keep - 1)
+        for old in others[:len(others) - room] if len(others) > room else []:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return target
+    except Exception:
+        return None
 
 
 def plantilla_entera(ruta):

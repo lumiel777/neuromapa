@@ -23,6 +23,7 @@ LARGO_FRASE = 8
 TOPE_FRASES = 6
 TOPE_HALLADOS = 3
 ESPERA_INDICE = 1.5
+OLD_FACT_BUDGET = 3.0
 TOPE_INDICE = 200000
 TOPE_LUGARES = 3
 LLENA = 1.0
@@ -217,7 +218,11 @@ def aviso_dato_viejo(datos):
     if not nucleo.dentro_de_fuentes(ruta):
         return None
     import buscador
-    indice = buscador.desde_disco(esperar=False, hasta=time.monotonic() + ESPERA_INDICE)
+    indice, finished = hooks_comun.load_before(
+        time.monotonic() + OLD_FACT_BUDGET,
+        lambda: buscador.desde_disco(esperar=False, hasta=time.monotonic() + ESPERA_INDICE))
+    if not finished:
+        buscador.rearmar_de_fondo(buscador.ruta_del_indice())
     if indice is None:
         return None
     propia = os.path.normcase(os.path.realpath(ruta))

@@ -1,3 +1,5 @@
+[English](obsidian.en.md) | **Español**
+
 # Neuromapa y Obsidian
 
 No compiten: la diferencia es **quién los usa**. Obsidian es un cuaderno para que vos escribas y leas tus notas.
@@ -116,11 +118,18 @@ más completo. Neuromapa no cambia las notas de la bóveda por su cuenta.
   de Excalidraw (`.excalidraw.md`) tampoco entran: por dentro son datos del dibujo, no texto. Un enlace a algo que
   quedó afuera no sale como roto, porque en Obsidian sigue andando. Si cambiás la lista, el mapa se rearma solo.
 - **Los alias y las etiquetas.** Neuromapa lee las propiedades como las guarda Obsidian (una lista, un valor por
-  renglón). Los `aliases:` cuentan como otros nombres de la nota: `--sobre` y la pista la encuentran por ellos.
+  renglón). Los `aliases:` cuentan como otros nombres de la nota: `--sobre` y la pista la encuentran por ellos. Un
+  `[[alias]]` solo vale dentro de la fuente de la nota que enlaza, y nunca reabre una nota que dejaste afuera con
+  `.neuromapaignore`: ese enlace sigue callado.
   Las etiquetas salen de `tags:` y de los `#tema` del texto (fuera de código); también ayudan a encontrar la nota, se
   ven en su panel y arman un filtro «Etiquetas» en la columna del mapa, como el de Grupos. Fuera de una bóveda, y en la
   memoria de Claude aunque la abras como bóveda, un `#algo` suelto en el texto no cuenta como etiqueta (ahí suelen ser
   colores o anclas), pero `tags:` en el encabezado sí.
+
+- **Los vencimientos.** Si una nota lleva `vencimiento:` o `expires:` en el encabezado (una fecha AAAA-MM-DD, con hora
+  si querés: AAAA-MM-DDTHH:MM), el médico avisa cuando ya pasó y también cuando el valor no es una fecha válida (por
+  ejemplo `07/12/2026`). `review` y `revisar` no cuentan: suelen ser la fecha de la última revisión o un estado
+  («pendiente»).
 
 Lo que todavía no hace: las etiquetas no unen notas en el mapa (son un filtro) y los `.canvas` no se leen. Un alias no
 sirve como destino de un enlace: cuando elegís un alias, Obsidian escribe `[[Nota|alias]]`, y esa forma sí anda. Si

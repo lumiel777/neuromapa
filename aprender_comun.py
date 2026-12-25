@@ -16,7 +16,11 @@ ARCHIVO = "aprendido.json"
 CANDADO = "aprendido.lock"
 SIGUE = "aprendido.sigue"
 VISTO = "aprendido.visto"
-VERSION = 3
+VERSION = 4
+READABLE_VERSIONS = (3, VERSION)
+NEVER_SERVED_EXT = frozenset(("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "tga", "dds", "psd", "mp3",
+                              "wav", "ogg", "mp4", "webm", "mov", "avi", "zip", "7z", "rar", "gz", "exe", "dll", "pdb",
+                              "bin", "pyc"))
 VIDA_MEDIA = 14 * 86400
 VENTANA_COMPLETA = 4 * VIDA_MEDIA
 CADA = 10 * 60
@@ -255,3 +259,7 @@ def proyecto_de(c, lista):
 
 def es_de_codigo(c):
     return "." in nombre(c) and c.rsplit(".", 1)[-1] in EXT_CODIGO
+
+
+def servable(c):
+    return c.rsplit(".", 1)[-1] not in NEVER_SERVED_EXT

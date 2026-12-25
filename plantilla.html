@@ -1324,6 +1324,7 @@ body.anonimo #bloque-etiquetas, body.anonimo .chip.etiqueta { display: none !imp
       </section>
       <section class="bloque" id="bloque-salud">
         <div class="bloque-cabeza"><h2>Salud</h2></div>
+        <button type="button" class="interruptor" id="solo-problemas" role="switch" aria-checked="false" title="Deja en el mapa solo las notas con avisos del médico y las que están conectadas con ellas" hidden><span class="interruptor-pista" aria-hidden="true"></span><span>Solo problemas</span></button>
         <button type="button" class="salud-resumen" id="salud-resumen" aria-expanded="false" aria-controls="salud"></button>
         <div id="salud" class="salud"></div>
         <div id="salud-lista" class="salud-lista" hidden></div>
@@ -1479,6 +1480,7 @@ body.anonimo #bloque-etiquetas, body.anonimo .chip.etiqueta { display: none !imp
           <div class="panel-acciones">
             <button type="button" class="boton-chico" id="ver-local" aria-pressed="false">Ver solo sus conexiones</button>
             <button type="button" class="boton-chico" id="copiar-contexto" title="Copia la ruta de esta nota y de todas las que conecta">Copiar rutas conectadas</button>
+            <button type="button" class="boton-chico" id="copiar-para-claude" title="Copia en Markdown el título, la ruta, las conexiones principales, los archivos que cita y los avisos del médico, para pegárselo a Claude">Copiar para Claude</button>
           </div>
           <ul class="problemas" id="panel-problemas" hidden></ul>
           <div id="panel-hilo" hidden></div>
@@ -1488,6 +1490,12 @@ body.anonimo #bloque-etiquetas, body.anonimo .chip.etiqueta { display: none !imp
           <div id="rel-entrantes"></div>
           <div id="panel-parecidas" hidden></div>
           <div id="panel-nombra" hidden></div>
+          <details class="frontmatter" id="panel-historial" hidden>
+            <summary>Historial</summary>
+            <p class="meta-nota" id="historial-estado"></p>
+            <div id="historial-lista"></div>
+            <pre class="texto-plano" id="historial-contenido" hidden></pre>
+          </details>
           <div class="seccion-titulo">Contenido</div>
           <details class="frontmatter" id="panel-front" hidden><summary>Metadatos del encabezado</summary><pre class="texto-plano" id="panel-front-texto"></pre></details>
           <p class="nota-recorte" id="panel-recorte" hidden></p>

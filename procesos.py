@@ -26,8 +26,8 @@ def cortar(proceso):
         pass
 
 
-def lanzar_de_fondo(argumentos):
-    opciones = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+def lanzar_de_fondo(argumentos, env=None):
+    opciones = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
     if WINDOWS:
         opciones["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:

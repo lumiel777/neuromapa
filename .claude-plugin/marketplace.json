@@ -1,6 +1,6 @@
 {
   "name": "neuromapa",
-  "description": "Neuromapa: la memoria de Claude Code como un cerebro 3D en vivo, con médico y buscador.",
+  "description": "Neuromapa: Claude Code memory as a live 3D brain, with a doctor and a search.",
   "owner": {
     "name": "Cristofer Bonifacio"
   },
@@ -8,7 +8,7 @@
     {
       "name": "neuromapa",
       "source": "./",
-      "description": "La memoria de Claude Code como un cerebro 3D en vivo, con un médico que avisa los datos viejos y un buscador que le da a Claude lo que ya sabe."
+      "description": "Claude Code memory as a live 3D brain, with a doctor that flags stale notes and a search that hands Claude what it already knows."
     }
   ]
 }

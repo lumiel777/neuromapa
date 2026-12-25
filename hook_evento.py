@@ -16,6 +16,8 @@ REGISTRO = os.path.join(CARPETA, "eventos.jsonl")
 CANDADO = os.path.join(CARPETA, "eventos.lock")
 PENDIENTES = os.path.join(CARPETA, "pendientes")
 TOPE_PENDIENTES = 500
+ORPHAN_PENDING_AGE = 10 * 60
+PRUNE_SECONDS = 2.0
 TOPE = 5 * 1024 * 1024
 EDAD_ROTAR = 7 * 86400
 RE_PRIMERO = re.compile(rb'\{"t":\s*(\d{9,11})')
@@ -748,7 +750,7 @@ def rotar(ahora=None):
 
 def podar(ahora=None):
     import servidor
-    hecho = servidor.ordenar_registros(ahora)
+    hecho = servidor.ordenar_registros(ahora, PRUNE_SECONDS)
     return hecho["borrados"] if hecho else 0
 
 
@@ -779,13 +781,25 @@ def dejar_pendiente(linea):
         return False
 
 
+def drop_orphan_pending(path):
+    try:
+        if time.time() - os.path.getmtime(path) > ORPHAN_PENDING_AGE:
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def leer_pendientes():
     try:
-        nombres = sorted(n for n in os.listdir(PENDIENTES) if n.endswith(".jsonl"))
+        everything = sorted(os.listdir(PENDIENTES))
     except OSError:
         return []
     salida = []
-    for nombre in nombres:
+    for nombre in everything:
+        if not nombre.endswith(".jsonl"):
+            if nombre.endswith(".escribiendo"):
+                drop_orphan_pending(os.path.join(PENDIENTES, nombre))
+            continue
         ruta = os.path.join(PENDIENTES, nombre)
         try:
             with open(ruta, "rb") as f:
@@ -794,6 +808,8 @@ def leer_pendientes():
             continue
         if contenido.endswith(b"\n"):
             salida.append((ruta, contenido))
+        else:
+            drop_orphan_pending(ruta)
     return salida
 
 
@@ -839,6 +855,8 @@ def escribir(linea, espera=None, llave=None):
 
 def se_anota(datos):
     nombre = datos.get("hook_event_name")
+    if not isinstance(nombre, (str, type(None))):
+        return False
     if not (datos.get("tool_name") or nombre in EVENTOS):
         return False
     if nombre == "UserPromptSubmit" and hooks_comun.del_sistema(str(datos.get("prompt") or "")):
