@@ -8,7 +8,7 @@ metadata:
 
 In order:
 
-1. The fix in [[fix-double-watering]] is still untested with a real power cut; it was only simulated by restarting the
+1. The fix in [[fix-double-water]] is still untested with a real power cut; it was only simulated by restarting the
    service.
 2. A weekly summary for Dana: sales, losses and litres watered, on Monday mornings.
 3. Move the plant photos to separate storage: today they weigh more than the database.

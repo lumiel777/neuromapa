@@ -106,9 +106,9 @@ DEMO_EN_EXPECTED = [
     "La description dice «3 states of a» y el cuerpo dice «4 states»",
     "La description («Database») casi no dice nada",
     "El name dice «weather»",
-    "La línea del índice para fix-daylight-saving.md no dice cuándo abrirla",
-    "Se parece a repeated-payment-notices.md",
-    "Dice que fix-double-watering.md está sin probar, pero esa nota dice que se probó",
+    "La línea del índice para fix-daylight-time.md no dice cuándo abrirla",
+    "Se parece a repeat-pay-notices.md",
+    "Dice que fix-double-water.md está sin probar, pero esa nota dice que se probó",
     "Dice 5 (API modules",
 ]
 
@@ -163,7 +163,7 @@ def revisar_demo_en(t):
            and len(clases) >= 3 and (t / "demo_en.html").is_file(), (len(datos.get("nodos", [])), sorted(clases), afuera[:3],
                                                                     salida[-300:]))
     for consulta, esperada in (("why does watering run on the Pi and not the VPS", "ARCHITECTURE.md"),
-                               ("duplicate payment notices from Stripe", "fix-duplicate-webhook.md"),
+                               ("duplicate payment notices from Stripe", "fix-double-webhook.md"),
                                ("weather forecast timezone", "fix-timezone.md")):
         codigo, salida = cerebro_en(copia, "--sobre", consulta)
         primero = salida.split("Para leer primero:")[-1].strip().splitlines()[:1]

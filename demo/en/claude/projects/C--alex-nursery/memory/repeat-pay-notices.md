@@ -1,5 +1,5 @@
 ---
-name: repeated-payment-notices
+name: repeat-pay-notices
 description: Stripe sends the same payment notice several times: each payment is processed only once, by payment id
 metadata:
   node_type: memory

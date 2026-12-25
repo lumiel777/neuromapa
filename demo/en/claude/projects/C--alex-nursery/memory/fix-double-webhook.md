@@ -1,5 +1,5 @@
 ---
-name: fix-duplicate-webhook
+name: fix-double-webhook
 description: Web purchases recorded twice because Stripe resends notices it already delivered; now each payment counts once
 metadata:
   node_type: memory

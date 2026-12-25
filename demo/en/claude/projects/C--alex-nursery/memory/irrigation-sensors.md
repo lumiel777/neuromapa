@@ -7,7 +7,7 @@ metadata:
 ---
 
 Each zone has a capacitive sensor wired to the Pi. `Sensor.cs:27` (`IsDead`) treats a sensor that has sent no data for
-more than 90 minutes as dead; the scheduler ([[irrigation-scheduler]]) then switches that zone to blind watering.
+more than 90 minutes as dead; the scheduler ([[watering-scheduler]]) then switches that zone to blind watering.
 
 **Calibration.** The raw reading goes from 820 (dry, in the air) to 390 (in a glass of water). If a sensor is
 replaced, those two points have to be measured again: every sensor comes out a little different. How to wire and

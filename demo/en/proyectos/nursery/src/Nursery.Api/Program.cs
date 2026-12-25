@@ -7,7 +7,7 @@ var app = builder.Build();
 PlantsModule.Map(app);
 StockModule.Map(app);
 SalesModule.Map(app);
-IrrigationModule.Map(app);
+WateringModule.Map(app);
 WebhooksModule.Map(app);
 AlertsModule.Map(app);
 

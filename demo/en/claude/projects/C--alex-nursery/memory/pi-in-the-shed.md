@@ -7,7 +7,7 @@ metadata:
 ---
 
 The Pi is in the shed, in the waterproof box next to the pump panel. It runs the irrigation scheduler
-([[irrigation-scheduler]]) and sends the sensor readings to the API every five minutes.
+([[watering-scheduler]]) and sends the sensor readings to the API every five minutes.
 
 - Log in over the nursery's VPN; the user and the password are Alex's, they do not go in notes.
 - The service is called `irrigation` and its logs are read with journalctl.

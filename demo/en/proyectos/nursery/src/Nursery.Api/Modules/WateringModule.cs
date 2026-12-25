@@ -2,7 +2,7 @@ using Nursery.Irrigation;
 
 namespace Nursery.Api.Modules
 {
-    public static class IrrigationModule
+    public static class WateringModule
     {
         public static void Map(WebApplication app)
         {

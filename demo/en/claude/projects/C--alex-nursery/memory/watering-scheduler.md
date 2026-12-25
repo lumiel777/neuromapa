@@ -1,5 +1,5 @@
 ---
-name: irrigation-scheduler
+name: watering-scheduler
 description: How the irrigation scheduler decides: four zones, minimum moisture, recent rain and a minutes cap
 metadata:
   node_type: memory
@@ -21,4 +21,4 @@ capped at 45 minutes per slot.
 **At what time.** Early, from six, one zone every twenty minutes so the pump does not lose pressure.
 
 The detail, with the thresholds and the reason for each, is in `docs/IRRIGATION.md`. The fixes to this code:
-[[fix-double-watering]] and [[fix-daylight-saving]].
+[[fix-double-water]] and [[fix-daylight-time]].

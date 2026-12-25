@@ -32,14 +32,14 @@ sh bin/neuromapa --demo-en --sobre "watering"
 | Memoria que el índice no lista | `idea-mobile-app.md` |
 | Nota que nadie nombra | `docs/loose-notes.md` de nursery |
 | Nombra un archivo que ya no existe | `docs/old/INITIAL-PLAN.md` → `docs/irrigation-v1.md` |
-| Ancla `archivo.cs:línea` corrida | `irrigation-scheduler.md` → `Scheduler.cs:36` (`ShouldWater` está en la 59) |
+| Ancla `archivo.cs:línea` corrida | `watering-scheduler.md` → `Scheduler.cs:36` (`ShouldWater` está en la 59) |
 | Ancla `archivo.py:línea` corrida, y más allá del final | `weather-provider.md` → `weather.py:40` |
 | La descripción y el cuerpo dicen cifras distintas | `stock-plants.md` (3 y 4 states) |
 | Descripción que no dice nada | `database.md` |
 | El `name` no coincide con el archivo | `weather-provider.md` |
-| Línea del índice sin gancho | `MEMORY.md` de nursery → `fix-daylight-saving.md` |
-| Dos memorias que cuentan lo mismo | `fix-duplicate-webhook.md` y `repeated-payment-notices.md` |
-| «Sin probar» contra «probado» (el médico lo reconoce también en inglés) | `pending.md` contra `fix-double-watering.md` |
+| Línea del índice sin gancho | `MEMORY.md` de nursery → `fix-daylight-time.md` |
+| Dos memorias que cuentan lo mismo | `fix-double-webhook.md` y `repeat-pay-notices.md` |
+| «Sin probar» contra «probado» (el médico lo reconoce también en inglés) | `pending.md` contra `fix-double-water.md` |
 | Cifra vieja, controlada por `hechos.json` | `CLAUDE.md` de nursery (dice 5 módulos y hay 6) |
 | Enlace roto | `peak-season.md` → `[[sales-calendar]]` |
 

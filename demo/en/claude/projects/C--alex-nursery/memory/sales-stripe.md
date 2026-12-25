@@ -16,4 +16,4 @@ The website sells with Stripe's checkout. The flow:
 The credentials go in the API's environment variables, never in the repo or in a note.
 
 Stripe may send the same notice more than once: that is why each payment is processed only once, by its id. What
-happened when it was not like that: [[fix-duplicate-webhook]].
+happened when it was not like that: [[fix-double-webhook]].

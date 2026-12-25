@@ -1,5 +1,5 @@
 ---
-name: what-trailbot-does
+name: what-trailbot-is
 description: What trailbot does: a Telegram bot that answers /today with a hike picked by weather, distance and fitness
 metadata:
   node_type: memory

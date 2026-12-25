@@ -9,7 +9,7 @@ Memory for chats that start in `proyectos/trailbot`. Everything here is in Engli
 - [Privacy rules](privacy-rules.md) — hashed user ids, no location history, /stop forgets everything
 
 ## Product
-- [What trailbot does](what-trailbot-does.md) — a hike for today, picked by weather, distance and fitness
+- [What trailbot does](what-trailbot-is.md) — a hike for today, picked by weather, distance and fitness
 - [Trail scoring](trail-scoring.md) — how `recommend.py` ranks trails and why hard trails need fitness
 - [Weather provider](weather-provider.md) — Open-Meteo: no key, daily forecast, cached for half an hour
 - [Trail data](trail-data.md) — the seed in `data/trails.csv`, who curates it and the `trail_routes` table

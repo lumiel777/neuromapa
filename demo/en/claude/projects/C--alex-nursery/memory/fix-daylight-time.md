@@ -1,5 +1,5 @@
 ---
-name: fix-daylight-saving
+name: fix-daylight-time
 description: Fix: the clock change moved the watering slots by one hour; now everything is computed in local time
 metadata:
   node_type: memory
@@ -13,4 +13,4 @@ in full sun.
 
 **The fix.** All slot arithmetic now uses the nursery's local time zone (America/Los_Angeles) and converts to UTC only
 when it talks to the log. If the Pi's own time zone is ever wrong, fix the system setting, not the code. See
-[[irrigation-scheduler]]. The same family of bug bit trailbot's forecasts: [[fix-timezone]].
+[[watering-scheduler]]. The same family of bug bit trailbot's forecasts: [[fix-timezone]].
