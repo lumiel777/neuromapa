@@ -42,6 +42,7 @@ RE_SENSIBLE_EN_TEXTO = re.compile(rf"(?:^|[\\/\s'\"*=:(])\.env(?![\w-])|(?:^|[\\
                                   rf"|\.(?:{_EXTENSIONES})(?![\w-])|(?:^|[\\/])(?:{_CARPETAS})(?:[\\/]|$)"
                                   rf"|{_PATRONES}|(?<![\w.\-])(?:{_NOMBRES})(?![\w.\-])|[\\/](?:{_GENERICOS})(?![\w.\-])",
                                   re.I)
+RE_SHORT_NAME = re.compile(r"(?<![\w\-$.@^])([\w\-$]{1,6})~\d+(?![\w.~^\-])")
 _propios = []
 
 
@@ -64,6 +65,17 @@ def es_sensible(ruta):
         return True
     propio = propios()[0]
     return bool(propio and propio.search(texto))
+
+
+def short_name_tildes(text):
+    if "~" not in text:
+        return frozenset()
+    found = set()
+    for m in RE_SHORT_NAME.finditer(text):
+        name = m.group(1)
+        if name.upper() != "HEAD" and (text[m.end():m.end() + 1] == "\\" or name == name.upper()):
+            found.add(m.end(1))
+    return frozenset(found)
 
 
 def es_de_red(ruta):

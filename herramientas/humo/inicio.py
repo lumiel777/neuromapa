@@ -162,10 +162,12 @@ def check_init_wizard(t):
             else:
                 os.environ[key] = value
 
-    if sys.platform in ("win32", "darwin"):
+    raw = str(repo).upper()
+    if raw != str(repo) and os.path.isdir(raw):
         spelled = root / "datos-mayusculas" / "config.json"
         spelled.parent.mkdir()
-        raw = str(repo).replace("/", "\\").upper()
+        if os.sep == "\\":
+            raw = raw.replace("/", "\\")
         spelled.write_text(json.dumps({"proyectos": [{"raiz": raw, "alias": "mi-proyecto"}]}), encoding="utf-8")
         r7 = run_init(spelled, "--auto")
         probar("la misma raíz escrita con otras barras y otras mayúsculas cuenta como la misma: no se agrega dos veces",

@@ -365,6 +365,37 @@ def check_note_history_route(t):
                "(400/404) sin traza ni texto de la nota", all(
                    s in (400, 404) and "Traceback" not in b and "Uno" not in b and ".py" not in b
                    for s, b in rejected.values()), rejected)
+        same = []
+        for spelled in (str(note), str(note.resolve()), os.path.join(str(note.parent), ".", note.name)):
+            status, body, _ = pedir(port, "/historial-nota?nota=" + urllib.parse.quote(spelled, safe=""))
+            same.append((status, len(json.loads(body).get("versiones", []))))
+        probar("la nota se encuentra escrita como la tiene el mapa, por su ruta real o con un rodeo", same == [(200, 3)] * 3,
+               same)
+        saved = os.path.realpath
+
+        def broken(*args, **options):
+            raise OSError("sin respuesta")
+
+        os.path.realpath = broken
+        try:
+            status = pedir(port, "/historial-nota?nota=" + urllib.parse.quote(str(memoria / "no-resuelve.md"), safe=""))[0]
+        except (OSError, http.client.HTTPException) as error:
+            status = type(error).__name__
+        finally:
+            os.path.realpath = saved
+        probar("si el sistema no puede resolver la ruta pedida, contesta 404 en vez de cortar la conexión", status == 404,
+               status)
+        if os.name == "nt":
+            saved, calls = (os.path.realpath, os.path.isabs), []
+            os.path.realpath = lambda path, **options: calls.append(path) or path
+            os.path.isabs = lambda path: True
+            try:
+                found = [servidor.note_by_real_path(servidor.indice["actual"], route_text) for route_text in
+                         ("\\??\\UNC\\equipo\\recurso\\nota.md", "\\sin\\unidad.md")]
+            finally:
+                os.path.realpath, os.path.isabs = saved
+            probar("una ruta sin letra de unidad, como «\\??\\UNC\\…», no se resuelve (podría salir a la red)",
+                   found == [None, None] and calls == [], (found, calls))
         status, body, _ = pedir(port, "/historial-nota?nota=" + urllib.parse.quote(str(outside.resolve()), safe=""))
         probar("una nota del mapa que no está en el historial contesta sin versiones, sin error",
                status in (200, 404) and not json.loads(body).get("versiones"), (status, body[:160]))

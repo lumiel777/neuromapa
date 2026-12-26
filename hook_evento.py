@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -17,6 +18,7 @@ CANDADO = os.path.join(CARPETA, "eventos.lock")
 PENDIENTES = os.path.join(CARPETA, "pendientes")
 TOPE_PENDIENTES = 500
 ORPHAN_PENDING_AGE = 10 * 60
+PENDING_SEQUENCE = itertools.count()
 PRUNE_SECONDS = 2.0
 TOPE = 5 * 1024 * 1024
 EDAD_ROTAR = 7 * 86400
@@ -771,7 +773,7 @@ def dejar_pendiente(linea):
         permisos.crear(PENDIENTES)
         if len(os.listdir(PENDIENTES)) >= TOPE_PENDIENTES:
             return False
-        nombre = os.path.join(PENDIENTES, f"{time.time_ns()}-{os.getpid()}-{os.urandom(3).hex()}")
+        nombre = os.path.join(PENDIENTES, f"{time.time_ns()}-{os.getpid()}-{next(PENDING_SEQUENCE):09d}-{os.urandom(3).hex()}")
         fd = os.open(nombre + ".escribiendo", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(linea)

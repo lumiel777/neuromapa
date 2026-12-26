@@ -3,6 +3,20 @@
 Las versiones siguen el número de `.claude-plugin/plugin.json` (`claude plugin list` lo muestra, y Claude lo ve con `neuromapa --version`). Cada versión que
 sale sube ese número; si no, la actualización puede no traer nada (ver [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## 0.1.15
+
+- Las notas detrás de un enlace o de un nombre corto de Windows ya funcionan igual que las demás. Si la carpeta de la
+  memoria estaba detrás de un enlace simbólico, de un junction o de una ruta con nombre corto (`RUNNER~1`), la pestaña
+  Historial contestaba que la nota no existía, el médico avisaba que una nota citada «existe pero el cerebro no la
+  lee», y una cita a un archivo con un nombre corto en la ruta se cortaba en la virgulilla. Lo mostraron las pruebas
+  de Windows y de macOS al publicar la 0.1.14.
+- Los eventos que quedan pendientes cuando otro proceso tiene el registro conservan su orden aunque el reloj repita
+  la hora.
+- Una referencia de git como `HEAD~1/notas.md` no se toma por una ruta.
+- El buscador reconoce las menciones de código en una sola pasada: un renglón muy largo sin espacios ya no lo demora.
+- La prueba de humo repite las pruebas de rutas con la carpeta temporal detrás de un enlace y, en GitHub, anota cada
+  prueba que falla.
+
 ## 0.1.14
 
 Sale de una auditoría completa del programa: primero los fallos, después las mejoras de velocidad y de memoria.

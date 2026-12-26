@@ -605,6 +605,14 @@ def dentro_de_fuentes(ruta):
     return fuente_de_ruta(ruta) is not None
 
 
+def inside_sources_by_real_path(cited, real, aliased_roots):
+    key = normalizar(real)
+    if key != normalizar(cited) and dentro_de_fuentes(real):
+        return True
+    return any(key.startswith(base_key) and dentro_de_fuentes(os.path.join(str(root), os.path.relpath(real, base)))
+               for root, base, base_key in aliased_roots)
+
+
 _listados = {}
 podadas = {}
 delicadas = {}

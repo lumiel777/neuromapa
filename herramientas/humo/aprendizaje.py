@@ -695,7 +695,7 @@ def revisar_aprendido_en_el_aviso(t):
            ubicadas == [unico, otro, uno, "", ""], ubicadas)
     auth, game = r"D:\p\Auth Server\Datos\Server.cs", r"D:\p\Game Server\Datos\Server.cs"
     falso.rutas_codigo = {"server.cs": [auth, game]}
-    escritas = [buscador.cita_de_codigo(m)[2] for m in buscador.RE_CODIGO.finditer(
+    escritas = [buscador.cita_de_codigo(m)[2] for m in buscador.code_mentions(
         "ver `Auth Server\\Datos\\Server.cs` y también en Game Server\\Datos\\Server.cs, o Datos\\Server.cs")]
     con_espacio = [falso.ubicar("server.cs", e, ()) for e in escritas]
     probar("«Para comprobar» lee entera la carpeta con espacio que escribió la nota («Auth Server\\…»), y si no alcanza "
@@ -746,7 +746,7 @@ def revisar_aprendido_en_el_aviso(t):
            len(cabeza) == 1 and cabeza[0].count("«") == cabeza[0].count("»") == 1 and cabeza[0].endswith("…»")
            and len(cabeza[0].split(" · ", 1)[1]) <= buscador.LARGO_SECCION + 2, cabeza)
     renglon = "ver https://ejemplo.com/instalar.sh, www.otro.com/x/correr.py y después Servidor.cs:12"
-    citados = [m.group(1) for m in buscador.RE_CODIGO.finditer(renglon) if buscador.cita_de_codigo(m)]
+    citados = [m.group(1) for m in buscador.code_mentions(renglon) if buscador.cita_de_codigo(m)]
     probar("«Para comprobar» no toma nombres de archivo de adentro de una dirección web", citados == ["Servidor.cs"], citados)
     falso = buscador.Indice.__new__(buscador.Indice)
     falso.notas = [{"id": "1", "tipo": "project", "ruta": "x.md"}]

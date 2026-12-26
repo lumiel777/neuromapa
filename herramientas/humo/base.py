@@ -268,6 +268,18 @@ def armar_cerebro(t):
     return cerebro
 
 
+def make_folder_link(real, link):
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(real), str(link))
+        else:
+            os.symlink(real, link, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
 def borrar_carpeta(carpeta):
     def destrabar(funcion, ruta, _):
         try:

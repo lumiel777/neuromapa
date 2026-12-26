@@ -125,8 +125,8 @@ def revisar_respaldos(t):
     try:
         aprendidos = [c["abrir"] for c in buscador.Indice(nucleo.desde_disco()).codigo_aprendido([{"ruta": leida}], [],
                                                                                                   Memoria())]
-        cita = buscador.cita_de_codigo(buscador.RE_CODIGO.search("ver .ssh/deploy.sh:3"))
-        normal = buscador.cita_de_codigo(buscador.RE_CODIGO.search("ver codigo/Login.cs:3"))
+        cita = buscador.cita_de_codigo(next(buscador.code_mentions("ver .ssh/deploy.sh:3")))
+        normal = buscador.cita_de_codigo(next(buscador.code_mentions("ver codigo/Login.cs:3")))
     finally:
         shutil.rmtree(sensible.parent, ignore_errors=True)
     probar("la pista no sugiere abrir ni cita un archivo delicado (.ssh), aunque lo aprendido o una nota lo nombren",

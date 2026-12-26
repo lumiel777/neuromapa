@@ -38,9 +38,18 @@ def paso(nombre, funcion, *argumentos):
         return None
 
 
+def run_path_checks(t):
+    paso("neuromapa init", check_init_wizard, t)
+    paso("las notas citadas por un enlace", check_note_through_link, t)
+    paso("el costo de las rutas citadas", check_cited_path_cost, t)
+    paso("las citas con rutas de Windows", check_path_citations, t)
+    paso("la pestaña Historial de una nota", check_note_history_route, t)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Arma un cerebro con notas inventadas y revisa que todo responda.")
     parser.add_argument("--dejar", action="store_true", help="no borra la carpeta de prueba, para mirarla")
+    parser.add_argument("--behind-alias", action="store_true", help=argparse.SUPPRESS)
     argumentos = parser.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -55,6 +64,8 @@ def main():
         aislado = paso("el aislamiento", lambda: aislar(t) or revisar_aislamiento(t))
         if not aislado:
             print("\nFrené acá: algo apunta a las carpetas reales y la prueba podría escribir en ellas.")
+        elif argumentos.behind_alias:
+            run_path_checks(t)
         else:
             paso("el hook", revisar_hook, t)
             paso("el candado en Mac y Linux", revisar_candado_posix, t)
@@ -80,6 +91,7 @@ def main():
                 paso("los avisos de la lectura anterior", check_stale_listing_notices, t)
                 paso("el candado del historial", check_history_lock, t)
                 paso("las notas citadas por un enlace", check_note_through_link, t)
+                paso("el costo de las rutas citadas", check_cited_path_cost, t)
                 paso("los enlaces del índice con espacios", check_index_links_with_spaces, t)
                 paso("las anclas corridas dudosas", check_shifted_anchor_guesses, t)
                 paso("las citas con rutas de Windows", check_path_citations, t)
@@ -124,6 +136,7 @@ def main():
             paso("los registros", revisar_registros, t)
             paso("el servidor", revisar_servidor, t)
             paso("lo en vivo", revisar_vivo, t)
+            paso("las rutas detrás de un enlace", check_behind_alias, t)
             paso("la demo", revisar_demo, t)
             paso("la demo en inglés", revisar_demo_en, t)
             paso("los hechos aprobados", check_fact_list_end, t)

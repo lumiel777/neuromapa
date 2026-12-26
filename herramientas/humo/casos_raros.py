@@ -754,6 +754,11 @@ def revisar_candado_ocupado(t):
     antes = registro.read_bytes() if registro.exists() else b""
     evento = lambda n: {"t": round(time.time(), 3), "s": "candado1", "e": "post", "h": "Read", "k": "leer", "n": n}
     tomado = archivos.tomar_candado(hook_evento.CANDADO)
+    clock, random_bytes = hook_evento.time.time_ns, hook_evento.os.urandom
+    stopped = clock()
+    suffixes = iter((b"\xff" * 3, b"\x00" * 3))
+    hook_evento.time.time_ns = lambda: stopped
+    hook_evento.os.urandom = lambda size: next(suffixes, b"\x80" * size)
     try:
         perdidos = []
         for n in (1, 2):
@@ -764,12 +769,13 @@ def revisar_candado_ocupado(t):
         en_espera = sorted(os.listdir(hook_evento.PENDIENTES))
         sin_tocar = (registro.read_bytes() if registro.exists() else b"") == antes
     finally:
+        hook_evento.time.time_ns, hook_evento.os.urandom = clock, random_bytes
         archivos.soltar_candado(tomado)
     hook_evento.escribir_evento(evento(3))
     nuevos = [json.loads(r) for r in (registro.read_bytes()[len(antes):]).decode("utf-8").splitlines() if r.strip()]
     quedan = os.listdir(hook_evento.PENDIENTES)
     probar("si otro tiene el registro, el evento queda en en-vivo\\pendientes (antes se perdía) y el siguiente que entra "
-           "los suma en orden antes del suyo y los borra",
+           "los suma en orden antes del suyo (aunque el reloj repita la hora) y los borra",
            not perdidos and len(en_espera) == 2 and all(n.endswith(".jsonl") for n in en_espera) and sin_tocar
            and [e["n"] for e in nuevos] == [1, 2, 3] and not quedan, (perdidos, en_espera, nuevos, quedan))
     tope, hook_evento.TOPE_PENDIENTES = hook_evento.TOPE_PENDIENTES, 1

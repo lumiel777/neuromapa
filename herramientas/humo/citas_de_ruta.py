@@ -87,6 +87,65 @@ def check_path_citations(t):
     finally:
         medico.base_de_nota, medico.base_de_linea = original
 
+    short = t / "citas_windows" / "RUNNER~1"
+    for folder in (short, t / "citas_windows" / "OTHERS~1"):
+        folder.mkdir(exist_ok=True)
+        (folder / "corto.py").write_text(lines, encoding="utf-8", newline="\n")
+    code.indices["X"]["corto.py"] = sorted(str(t / "citas_windows" / name / "corto.py") for name in ("RUNNER~1", "OTHERS~1"))
+    cited = [resolve(text) for text in (f"Ver {short / 'corto.py'}:45.", "Ver `RUNNER~1\\corto.py:45`.",
+                                        "Ver RUNNER~1/corto.py:45.")]
+    probar("una carpeta con nombre corto de Windows (RUNNER~1) se lee entera en la cita, no cortada en la virgulilla",
+           all(x == [str(short / "corto.py")] for x in cited), cited)
+    routes = [r for r, _, _ in medico.extraer_rutas("Ver `RUNNER~1\\sub\\leeme.md` y RUNNER~1/otro.md.")]
+    probar("una ruta relativa a una nota con nombre corto de Windows se extrae entera",
+           routes == ["RUNNER~1\\sub\\leeme.md", "RUNNER~1/otro.md"], routes)
+    home = parse("Ver ~/proyecto/app.py:12 y ~~viejo.py:3~~.")
+    probar("la virgulilla de la carpeta personal o del tachado no se mete en la cita",
+           [(folder_words(a), a["nombre"]) for a in home] == [(["proyecto"], "app"), ([], "viejo")], home)
+    found = [m.group(1) for m in importlib.import_module("buscador").code_mentions(
+        "Ver C:\\Users\\RUNNER~1\\sub\\corto.py:4 y ~/proyecto/app.py.")]
+    probar("el buscador lee entera una ruta de código con nombre corto de Windows",
+           found == ["C:\\Users\\RUNNER~1\\sub\\corto.py", "/proyecto/app.py"], found)
+
+    search = importlib.import_module("buscador")
+    slowest = {}
+    for text in ("Ver C:\\Users\\RUNNER~1\\x.md.", "Ver PROGRA~2\\a.md.", "Ver c:\\users\\runner~1\\x.md."):
+        found = [r for r, _, _ in medico.extraer_rutas(text)]
+        probar(f"«{text}» lee el nombre corto entero", found == [text[4:-1]], found)
+    short_paths = [m.group(1) for m in search.code_mentions("Ver PROGRA~2\\a.py, sub\\runner~1\\b.py y MYDIR~1/c.py.")]
+    probar("el buscador lee enteros los nombres cortos de verdad",
+           short_paths == ["PROGRA~2\\a.py", "sub\\runner~1\\b.py", "MYDIR~1/c.py"], short_paths)
+    for reference in ("HEAD~1/notas.md", "main~2/a.md", "abc1234~3/x.md", "@~2/notas.md", "feature/main~2/a.md"):
+        code_text = f"Comparar con {reference[:-2]}py:3 y con {reference}."
+        read = ([r for r, _, _ in medico.extraer_rutas(f"Comparar con {reference}")]
+                + [m.group(1) for m in search.code_mentions(code_text)]
+                + [a["carpeta"] for a in parse(code_text)])
+        probar(f"la referencia de git «{reference}» no se lee como una ruta", not any("~" in x for x in read), read)
+
+    for unit in ("a/", "x\\", "a~", "./", "a.b/", "/"):
+        text = unit * (40_000 // len(unit))
+        start = time.perf_counter()
+        list(search.code_mentions(text))
+        slowest[unit] = round(time.perf_counter() - start, 3)
+    probar("el buscador no se traba con un renglón largo de barras y puntos sin ningún archivo (antes tardaba con el "
+           "cuadrado del largo)", max(slowest.values()) < 0.5, slowest)
+    for unit in ("a.md/", "a.md ", "x\\a.md:", "C:\\a.md "):
+        text = unit * (40_000 // len(unit))
+        start = time.perf_counter()
+        medico.extraer_rutas(text)
+        slowest[unit] = round(time.perf_counter() - start, 3)
+    probar("el médico tampoco se traba con un renglón enorme lleno de nombres de nota pegados",
+           max(slowest.values()) < 1.5, slowest)
+    deep = "carpeta\\" * 60 + "nota.md"
+    probar("una ruta larga de verdad (500 letras) se sigue leyendo entera, y un amasijo de más de 1.024 no se toma por ruta",
+           [r for r, _, _ in medico.extraer_rutas(f"Ver {deep} y {'a/' * 900}b.md.")] == [deep],
+           [len(r) for r, _, _ in medico.extraer_rutas(f"Ver {deep} y {'a/' * 900}b.md.")])
+    read = [(m.group(1), m.group(2), m.group(3), m.start()) for m in search.code_mentions(
+        "a.py/b.cs:3 - 9 y D:\\x\\c.py:4, xD:\\d.py.")]
+    probar("varias rutas pegadas, con unidad y con rango, se leen una por una",
+           read == [("a.py", None, None, 0), ("b.cs", "3", "9", 5), ("D:\\x\\c.py", "4", None, 18),
+                    ("\\d.py", None, None, 34)], read)
+
     named = medico.codigo_nombrado("ver `D:\\repo\\Pedidos\\Flags.cs:28-88`, C:/x/PerfilSocio.cs:40 y /home/u/a.py:12")
     probar("los archivos que nombra un renglón se leen igual con unidad, barras normales y POSIX",
            named == {"flags.cs", "perfilsocio.cs", "a.py"}, named)

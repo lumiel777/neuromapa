@@ -17,7 +17,8 @@ import cerebro as nucleo
 import configuracion
 import permisos
 import procesos
-from archivos import escribir_atomico, hay_candados, json_roto, leer_objeto_json, soltar_candado, tomar_candado
+from archivos import (escribir_atomico, hay_candados, json_roto, leer_objeto_json, short_name_tildes, soltar_candado,
+                      tomar_candado)
 from textos import Cercos, cantidad, citar, decimal, miles, recortar
 
 TONOS = ("peligro", "aviso", "revisar", "info")
@@ -542,11 +543,20 @@ def ancla_de(extensiones):
     return _anclas[clave]
 
 
+PATH_SPAN_LIMIT = 1024
+
+
+def in_path(text, position, tildes):
+    return text[position] in CARACTERES_RUTA or position in tildes
+
+
 def extraer_rutas(texto, extensiones=(".md",)):
     salida = []
+    tildes = short_name_tildes(texto)
     for m in ancla_de(extensiones).finditer(texto):
         fin = m.end()
-        a = texto.rfind("\n", 0, m.start()) + 1
+        floor = max(0, fin - PATH_SPAN_LIMIT)
+        a = max(floor, texto.rfind("\n", floor, m.start()) + 1)
         tramo = texto[a:fin]
         inicio = None
         for d in RE_UNIDAD.finditer(tramo):
@@ -557,8 +567,10 @@ def extraer_rutas(texto, extensiones=(".md",)):
                 break
         if inicio is None:
             k = m.start()
-            while k > a and (texto[k - 1].isalnum() or texto[k - 1] in "_-.[]\\/"):
+            while k > a and (texto[k - 1].isalnum() or texto[k - 1] in "_-.[]\\/" or k - 1 in tildes):
                 k -= 1
+            if k == a and a == floor and floor and texto[a - 1] != "\n" and in_path(texto, a - 1, tildes):
+                continue
             if texto[k:m.start()].count("\\") + texto[k:m.start()].count("/") == 0:
                 continue
             if k > a and texto[k - 1] in ":%$~":
@@ -677,8 +689,12 @@ def regla_rutas(cerebro, rutas):
     salida = []
     fuera = {}
     temporales = carpetas_temporales()
-    propias = {nucleo.normalizar(r) for f in nucleo.FUENTES for r, _, _ in f["raices"]} | {
-        nucleo.normalizar(r) for r, _ in nucleo.RAICES_PROYECTO}
+    source_roots = [r for f in nucleo.FUENTES for r, _, _ in f["raices"]]
+    real_roots = {str(r): os.path.realpath(r) for r in source_roots + [r for r, _ in nucleo.RAICES_PROYECTO]}
+    propias = {nucleo.normalizar(r) for pair in real_roots.items() for r in pair}
+    aliased_roots = [(r, real_roots[str(r)], f"{nucleo.normalizar(real_roots[str(r)])}\\") for r in source_roots
+                     if nucleo.normalizar(r) != nucleo.normalizar(real_roots[str(r)])]
+    read_verdicts = {}
     for nodo in cerebro.nodos:
         origen = nodo["id"]
         cuerpo = nodo["_cuerpo"]
@@ -711,9 +727,11 @@ def regla_rutas(cerebro, rutas):
                 if (nucleo.excluido(ruta) or nucleo.dentro_de_fuentes(ruta) or not absoluta or nucleo.es_oculta(ruta)
                         or carpeta_temporal(clave, temporales, propias)):
                     continue
-                real = os.path.realpath(ruta)
-                if nucleo.normalizar(real) != clave and (nucleo.normalizar(real) in cerebro.por_ruta
-                                                         or nucleo.dentro_de_fuentes(real)):
+                if ruta not in read_verdicts:
+                    real = os.path.realpath(ruta)
+                    read_verdicts[ruta] = (nucleo.normalizar(real) in cerebro.por_ruta
+                                           or nucleo.inside_sources_by_real_path(ruta, real, aliased_roots))
+                if read_verdicts[ruta]:
                     continue
                 fuera.setdefault(clave, (ruta, []))[1].append((origen, linea_en(nodo, inicio)))
                 continue
@@ -1440,7 +1458,7 @@ def commits_recientes(repos, dias=DIAS_RESUELTO):
 
 def codigo_nombrado(texto):
     import buscador
-    return {c[0] for c in map(buscador.cita_de_codigo, buscador.RE_CODIGO.finditer(texto)) if c}
+    return {c[0] for c in map(buscador.cita_de_codigo, buscador.code_mentions(texto)) if c}
 
 
 def frases_sin_tocar(mensaje):
@@ -2244,9 +2262,10 @@ def palabras_de_carpeta(texto):
 def anclas_de_nodo(nodo):
     cuerpo = nodo["_cuerpo"]
     lineas = {}
+    tildes = short_name_tildes(cuerpo)
     for m in RE_ANCLA.finditer(cuerpo):
         k = m.start()
-        while k > 0 and cuerpo[k - 1] in CARACTERES_RUTA:
+        while k > 0 and in_path(cuerpo, k - 1, tildes):
             k -= 1
         token = cuerpo[k:m.start()]
         corte = max(token.rfind("\\"), token.rfind("/"))
@@ -2364,9 +2383,10 @@ def commits_por_archivo(repo, relativas, espera=30, corto=False):
 
 def citas_del_renglon(renglon):
     normales = []
+    tildes = short_name_tildes(renglon)
     for m in RE_ANCLA.finditer(renglon):
         k = m.start()
-        while k > 0 and renglon[k - 1] in CARACTERES_RUTA:
+        while k > 0 and in_path(renglon, k - 1, tildes):
             k -= 1
         token = renglon[k:m.start()]
         nombre = token[max(token.rfind("\\"), token.rfind("/")) + 1:]

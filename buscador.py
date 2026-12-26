@@ -120,9 +120,12 @@ VENTANA_DECISION = 5
 ANCHO_DECISION = 140
 TITULO_DECISIONES = "Decisiones y reglas anotadas que tocan esto:"
 EXT_COMPROBAR = archivos.EXT_CODIGO
-RE_CODIGO = re.compile(r"(?<![\w.\-])((?:[A-Za-z]:)?[\w.\-\\/]*?[\w\-]+\.(?:"
-                       + "|".join(sorted(EXT_COMPROBAR, key=len, reverse=True))
-                       + r"))(?::(\d{1,6})(?:\s*[-–]\s*(\d{1,6}))?)?(?!\w)", re.I)
+RE_CODE_SUFFIX = re.compile(r"(?<=[\w\-])\.(?P<ext>" + "|".join(sorted(EXT_COMPROBAR, key=len, reverse=True))
+                            + r")(?::(?P<line>\d{1,6})(?:\s*[-–]\s*(?P<until>\d{1,6}))?)?(?!\w)", re.I)
+RE_PATH_RUN = re.compile(r"[\w.\-\\/~]+")
+RE_PATH_START = re.compile(r"(?<![\w.\-])")
+RE_DRIVE = re.compile(r"(?<![\w.\-])[A-Za-z]:", re.I)
+RE_TILDE = re.compile("~")
 RE_URL = re.compile(r"(?:[a-z][a-z0-9+.\-]*://|www\.)\S*", re.I)
 RE_CARPETA_CON_ESPACIO = re.compile(r"(?<![\w.\-])(?:[\w.\-]+ ){1,2}$")
 LARGO_SECCION = 80
@@ -583,6 +586,50 @@ def bloques(texto):
     if actual:
         salida.append((desde, actual))
     return salida
+
+
+class CodeMention:
+    def __init__(self, string, begin, suffix):
+        self.string = string
+        self.begin = begin
+        self.parts = (None, string[begin:suffix.end("ext")], suffix.group("line"), suffix.group("until"))
+
+    def start(self):
+        return self.begin
+
+    def group(self, number):
+        return self.parts[number]
+
+
+def code_mentions(text):
+    masked = text
+    if "~" in text:
+        tildes = archivos.short_name_tildes(text)
+        masked = RE_TILDE.sub(lambda m: "~" if m.start() in tildes else "\x00", text)
+    runs = RE_PATH_RUN.finditer(masked)
+    run = None
+    done = 0
+    searched, found = -1, -1
+    for suffix in RE_CODE_SUFFIX.finditer(masked):
+        dot = suffix.start()
+        if dot <= done:
+            continue
+        while run is None or run.end() <= dot:
+            run = next(runs)
+        first = run.start()
+        if first - 2 >= done and RE_DRIVE.match(masked, first - 2) and masked[first - 1] == ":":
+            begin = first - 2
+        elif first >= done:
+            begin = first
+        else:
+            if not searched <= done <= found:
+                opening = RE_PATH_START.search(masked, done)
+                searched, found = done, opening.start() if opening else len(masked)
+            begin = found
+        if begin >= dot:
+            continue
+        yield CodeMention(text, begin, suffix)
+        done = suffix.end()
 
 
 def cita_de_codigo(m):
@@ -1049,7 +1096,7 @@ class Indice:
         for s in self.notas[n]["secciones"]:
             inicio, texto = self.secciones[s][2], self.secciones[s][3]
             for desde, renglones in bloques(texto):
-                citas = [(i, c) for i, r in enumerate(renglones) for c in map(cita_de_codigo, RE_CODIGO.finditer(r)) if c]
+                citas = [(i, c) for i, r in enumerate(renglones) for c in map(cita_de_codigo, code_mentions(r)) if c]
                 if not citas:
                     continue
                 vistos = [self.coincidencias(r, mapa)[0] for r in renglones]

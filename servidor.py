@@ -36,8 +36,8 @@ import firmas
 import permisos
 import procesos
 import registro
-from archivos import (escribir_atomico, hay_candados, leer_objeto_json, soltar_candado, sweep_orphan_temps,
-                      tomar_candado)
+from archivos import (es_de_red, escribir_atomico, hay_candados, leer_objeto_json, nombre_raro, soltar_candado,
+                      sweep_orphan_temps, tomar_candado)
 from registro import T_DE_LINEA, numero
 from textos import detalle
 
@@ -135,6 +135,24 @@ used_signatures_lock = threading.Lock()
 
 def clave_de_nota(ruta):
     return re.sub(r"/{2,}", "/", consultas.clave(ruta))
+
+
+RE_DRIVE_ONLY = re.compile(r"[A-Za-z]:")
+
+
+def note_by_real_path(actual, ruta):
+    if not os.path.isabs(ruta) or es_de_red(ruta) or nombre_raro(ruta):
+        return None
+    if os.name == "nt" and not RE_DRIVE_ONLY.fullmatch(os.path.splitdrive(ruta)[0]):
+        return None
+    try:
+        cached = indice.get("real_paths")
+        if cached is None or cached[0] is not actual:
+            cached = indice["real_paths"] = (actual, {clave_de_nota(os.path.realpath(n["ruta"])): n["ruta"]
+                                                      for n in actual.notas})
+        return cached[1].get(clave_de_nota(os.path.realpath(ruta)))
+    except (OSError, ValueError):
+        return None
 
 
 def armar_indice():
@@ -1244,7 +1262,7 @@ class Manejador(http.server.SimpleHTTPRequestHandler):
             return
         clave = clave_de_nota(ruta)
         real = next((n["ruta"] for n in actual.notas if clave_de_nota(n["ruta"]) == clave), None) \
-            if clave in indice["claves"] else None
+            if clave in indice["claves"] else note_by_real_path(actual, ruta)
         if real is None:
             reject(404, "nota")
             return

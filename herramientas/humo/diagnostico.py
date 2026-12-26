@@ -295,26 +295,73 @@ def check_note_through_link(t):
     real.mkdir()
     (real / "leida.md").write_text("# Leída\n", encoding="utf-8")
     link = t / "enlazada-por-enlace"
-    try:
-        if os.name == "nt":
-            import _winapi
-            _winapi.CreateJunction(str(real), str(link))
-        else:
-            os.symlink(real, link, target_is_directory=True)
-    except OSError:
+    if not make_folder_link(real, link):
         saltear("no pude crear un enlace a una carpeta, salteado")
         return
-    note = {"id": "n", "ruta": str(t / "cita.md"), "grupo": "docs", "tipo": "doc", "_cuerpo": f"Ver {link / 'leida.md'}\n",
-            "_desfase": 0}
-    fake = types.SimpleNamespace(nodos=[note], por_id={"n": note}, proyecto_de={},
-                                 por_ruta={nucleo.normalizar(real / "leida.md"): "x"})
+    note = {"id": "n", "ruta": str(t / "cita.md"), "grupo": "docs", "tipo": "doc", "_desfase": 0}
     original = medico.carpeta_temporal
     medico.carpeta_temporal = lambda *args: None
+    sources = list(nucleo.FUENTES)
+    try:
+        results = []
+        for read_path, cited in ((real / "leida.md", link / "leida.md"), (link / "leida.md", real / "leida.md")):
+            nucleo.FUENTES[:] = [{"id": "s", "raices": [[str(read_path.parent), False, "s"]]}]
+            citing = dict(note, _cuerpo=f"Ver {cited}\n")
+            read = dict(note, id="x", ruta=str(read_path), _cuerpo="")
+            fake = types.SimpleNamespace(nodos=[citing, read], por_id={"n": citing, "x": read}, proyecto_de={},
+                                         por_ruta={nucleo.normalizar(read_path): "x"})
+            results.append(medico.regla_rutas(fake, medico.Rutas(fake)))
+    finally:
+        medico.carpeta_temporal = original
+        nucleo.FUENTES[:] = sources
+    probar("una nota citada a través de un junction o enlace no sale como «el cerebro no la lee»", results[0] == [],
+           results[0])
+    probar("tampoco cuando el cerebro la lee por el enlace y la cita usa la carpeta real", results[1] == [], results[1])
+
+
+def check_cited_path_cost(t):
+    folder = t / "citas-fuera-de-fuentes"
+    (folder / "source").mkdir(parents=True)
+    cited = [folder / f"{n}.md" for n in range(30)]
+    for path in cited:
+        path.write_text("x\n", encoding="utf-8")
+    nodes = [{"id": str(n), "ruta": str(folder / "source" / f"{n}.md"), "grupo": "docs", "tipo": "doc", "_desfase": 0,
+              "_cuerpo": "".join(f"Ver {cited[(n + k) % len(cited)]}\n" for k in range(3))} for n in range(200)]
+    fake = types.SimpleNamespace(nodos=nodes, por_id={n["id"]: n for n in nodes}, proyecto_de={}, por_ruta={})
+    saved = list(nucleo.FUENTES), medico.carpeta_temporal, medico.carpetas_temporales, os.path.realpath
+    sources = [folder / "source", folder / "source" / "a", folder / "source" / "b"]
+    nucleo.FUENTES[:] = [{"id": "s", "raices": [[str(p), False, "s"] for p in sources]}]
+    medico.carpeta_temporal, medico.carpetas_temporales = lambda *args: None, set
+    calls = []
+    os.path.realpath = lambda *args, **options: calls.append(args[0]) or saved[3](*args, **options)
     try:
         found = medico.regla_rutas(fake, medico.Rutas(fake))
     finally:
-        medico.carpeta_temporal = original
-    probar("una nota citada a través de un junction o enlace no sale como «el cerebro no la lee»", found == [], found)
+        os.path.realpath = saved[3]
+        nucleo.FUENTES[:], medico.carpeta_temporal, medico.carpetas_temporales = saved[:3]
+    limit = len(sources) + len(nucleo.RAICES_PROYECTO) + len(cited)
+    probar("el médico resuelve cada raíz y cada ruta citada una sola vez por pasada, no en cada cita",
+           len(found) == len(cited) and len(calls) <= limit, (len(found), len(calls), limit))
+
+
+def check_behind_alias(t):
+    seccion("Las pruebas de rutas otra vez, con la carpeta temporal detrás de un enlace")
+    real, link = t / "temporal-real", t / "temporal-por-enlace"
+    real.mkdir()
+    if not make_folder_link(real, link):
+        saltear("la carpeta temporal detrás de un enlace: no pude crear un enlace a una carpeta, salteado")
+        return
+    try:
+        run = correr([str(CARPETA / "herramientas" / "prueba_humo.py"), "--behind-alias"], espera=300,
+                     TEMP=str(link), TMP=str(link), TMPDIR=str(link))
+    finally:
+        if os.name == "nt":
+            os.rmdir(link)
+        else:
+            os.unlink(link)
+    failed = [line.strip() for line in run.stdout.splitlines() if line.startswith("  [NO]")]
+    probar("el historial de una nota, las citas y «neuromapa init» funcionan igual con la carpeta detrás de un enlace",
+           run.returncode == 0, failed or (run.stdout + run.stderr)[-300:])
 
 
 def check_index_links_with_spaces(t):

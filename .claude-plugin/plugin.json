@@ -1,7 +1,7 @@
 {
   "name": "neuromapa",
   "displayName": "Neuromapa",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Claude Code memory as a live 3D brain: a doctor that flags stale notes and a search that hands Claude what it already knows.",
   "author": {
     "name": "Cristofer Bonifacio"
